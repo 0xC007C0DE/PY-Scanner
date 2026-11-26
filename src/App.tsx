@@ -1,0 +1,785 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import './App.css'
+import type { CoilFields, Location, ScanRecord } from './types'
+import { isValidCoilNumber, parseBarcode } from './utils/parser'
+import { createScanner, type ScanHit, type TorchMode } from './utils/scanner'
+import {
+  COIL_OCR_CONFIDENCE_THRESHOLD,
+  recognizeCoilNumber,
+} from './utils/ocr'
+import {
+  clampLocationValue,
+  clearAllData,
+  formatLocation,
+  getRecordsStorageSize,
+  LOCATION_LIMITS,
+  loadLastLocation,
+  loadRecords,
+  saveLastLocation,
+  saveRecords,
+} from './utils/storage'
+
+type PendingScan = {
+  fields: CoilFields
+  barcodeType: ScanRecord['barcodeType']
+  rawContent: string
+  autoFocusCoilNo: boolean
+}
+
+let audioCtx: AudioContext | null = null
+const OCR_CAPTURE_SCALE_X = 0.8
+const OCR_CAPTURE_SCALE_Y = 0.4
+
+function playBeep() {
+  try {
+    audioCtx ??= new AudioContext()
+    if (audioCtx.state === 'suspended') {
+      void audioCtx.resume()
+    }
+    const osc = audioCtx.createOscillator()
+    const gain = audioCtx.createGain()
+    osc.type = 'triangle'
+    osc.frequency.value = 3600
+    gain.gain.setValueAtTime(0.35, audioCtx.currentTime)
+    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.12)
+    osc.connect(gain)
+    gain.connect(audioCtx.destination)
+    osc.start()
+    osc.stop(audioCtx.currentTime + 0.12)
+  } catch {
+    // 浏览器不支持或未获授权时静默忽略
+  }
+}
+
+function todayText(): string {
+  const d = new Date()
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`
+}
+
+function formatStorageSize(bytes: number): string {
+  return `${(bytes / (1024)).toFixed(2)} KB`
+}
+
+function LocationDigit({
+  label,
+  value,
+  min = 0,
+  max,
+  onChange,
+}: {
+  label: string
+  value: number
+  min?: number
+  max?: number
+  onChange: (direction: 1 | -1) => void
+}) {
+  return (
+    <div className="digit">
+      <div className="digit-label">{label}</div>
+      <button
+        type="button"
+        className="step"
+        disabled={max != null && value >= max}
+        onClick={() => onChange(1)}
+      >
+        ▲
+      </button>
+      <div className="digit-value">{Number.isFinite(value) ? value : ''}</div>
+      <button
+        type="button"
+        className="step"
+        disabled={value <= min}
+        onClick={() => onChange(-1)}
+      >
+        ▼
+      </button>
+    </div>
+  )
+}
+
+function LocationDigitInput({
+  label,
+  value,
+  onChange,
+}: {
+  label: string
+  value: number
+  onChange: (next: number) => void
+}) {
+  return (
+    <div className="digit">
+      <div className="digit-label">{label}</div>
+      <input
+        className="digit-input"
+        type="number"
+        inputMode="numeric"
+        value={Number.isFinite(value) ? value : ''}
+        onChange={(event) => {
+          onChange(event.currentTarget.valueAsNumber)
+        }}
+      />
+    </div>
+  )
+}
+
+function LocationInputs({
+  location,
+  onChange,
+}: {
+  location: Location
+  onChange: (part: keyof Location, value: number) => void
+}) {
+  return (
+    <div className="digits digits-input">
+      <LocationDigitInput
+        label="排号"
+        value={location.row}
+        onChange={(value) => onChange('row', value)}
+      />
+      <span className="digit-sep">-</span>
+      <LocationDigitInput
+        label="层号"
+        value={location.layer}
+        onChange={(value) => onChange('layer', value)}
+      />
+      <span className="digit-sep">-</span>
+      <LocationDigitInput
+        label="序号"
+        value={location.slot}
+        onChange={(value) => onChange('slot', value)}
+      />
+    </div>
+  )
+}
+
+function LocationBoard({
+  location,
+  onChange,
+}: {
+  location: Location
+  onChange: (part: keyof Location, direction: 1 | -1) => void
+}) {
+  return (
+    <div className="digits">
+      <LocationDigit
+        label="排号"
+        value={location.row}
+        onChange={(direction) => onChange('row', direction)}
+      />
+      <span className="digit-sep">-</span>
+      <LocationDigit
+        label="层号"
+        value={location.layer}
+        min={LOCATION_LIMITS.layer.min}
+        max={LOCATION_LIMITS.layer.max}
+        onChange={(direction) => onChange('layer', direction)}
+      />
+      <span className="digit-sep">-</span>
+      <LocationDigit
+        label="序号"
+        value={location.slot}
+        min={LOCATION_LIMITS.slot.min}
+        max={LOCATION_LIMITS.slot.max}
+        onChange={(direction) => onChange('slot', direction)}
+      />
+    </div>
+  )
+}
+
+export default function App() {
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const [scanner] = useState(() => createScanner())
+  const lockedRef = useRef(false)
+  const lastIgnoredRef = useRef({ text: '', time: 0 })
+  const handleHitRef = useRef<(hit: ScanHit) => void>(() => {})
+
+  const [records, setRecords] = useState<ScanRecord[]>(() => loadRecords())
+  const [location, setLocation] = useState<Location>(() => loadLastLocation())
+  const [pending, setPending] = useState<PendingScan | null>(null)
+  const [cameraReady, setCameraReady] = useState(false)
+  const [photoScanning, setPhotoScanning] = useState(false)
+  const [toast, setToast] = useState('')
+  const [banner, setBanner] = useState('')
+  const [bannerImageUrl, setBannerImageUrl] = useState<string | null>(null)
+  const [torchMode, setTorchMode] = useState<TorchMode>('off')
+  const toastTimerRef = useRef<number | null>(null)
+  const bannerTimerRef = useRef<number | null>(null)
+  const bannerImageUrlRef = useRef<string | null>(null)
+
+  const dismissBanner = useCallback(() => {
+    setBanner('')
+    if (bannerTimerRef.current != null) {
+      window.clearTimeout(bannerTimerRef.current)
+      bannerTimerRef.current = null
+    }
+    if (bannerImageUrlRef.current) {
+      URL.revokeObjectURL(bannerImageUrlRef.current)
+      bannerImageUrlRef.current = null
+    }
+    setBannerImageUrl(null)
+  }, [])
+
+  const showBanner = useCallback((message: string, duration = 6000, image?: Blob) => {
+    dismissBanner()
+    setBanner(message)
+    if (image) {
+      const imageUrl = URL.createObjectURL(image)
+      bannerImageUrlRef.current = imageUrl
+      setBannerImageUrl(imageUrl)
+    }
+    bannerTimerRef.current = window.setTimeout(dismissBanner, duration)
+  }, [dismissBanner])
+
+  const updateLocation = (part: keyof Location, direction: 1 | -1) => {
+    setLocation((prev) => ({
+      ...prev,
+      [part]: clampLocationValue(part, prev[part] + direction),
+    }))
+  }
+
+  const updateLocationValue = (part: keyof Location, value: number) => {
+    setLocation((prev) => ({ ...prev, [part]: value }))
+  }
+
+  const startScan = useCallback(async () => {
+    const video = videoRef.current
+    if (!video) return
+    try {
+      await scanner.start(video, (hit) => handleHitRef.current(hit))
+      setCameraReady(true)
+    } catch (error) {
+      const text = error instanceof Error ? error.message : '摄像头启动失败'
+      setCameraReady(false)
+      showBanner(`摄像头不可用：${text}`)
+    }
+  }, [scanner, showBanner])
+
+  const handleHit = useCallback((hit: ScanHit) => {
+    if (lockedRef.current) return
+
+    if (hit.format.toUpperCase().includes('QR')) {
+      return
+    }
+
+    const parsed = parseBarcode(hit.text)
+    const barcodeType = parsed.barcodeType
+
+    // 当前只扫描一维码，整段条码内容即钢卷号
+    const invalid = !isValidCoilNumber(parsed.fields.coilNo)
+    if (invalid) {
+      const now = Date.now()
+      if (hit.text !== lastIgnoredRef.current.text || now - lastIgnoredRef.current.time > 3000) {
+        lastIgnoredRef.current = { text: hit.text, time: now }
+        const preview = hit.text.length > 80 ? `${hit.text.slice(0, 80)}…` : hit.text
+        const reason = parsed.fields.coilNo
+          ? '钢卷号格式无效'
+          : '内容无有效钢卷号'
+        showBanner(`已识别到${barcodeType || '条码'}，但${reason}：${preview}`, 6000)
+      }
+      return
+    }
+
+    lockedRef.current = true
+    playBeep()
+    void scanner.stop()
+    setPending({
+      fields: parsed.fields,
+      barcodeType,
+      rawContent: hit.text,
+      autoFocusCoilNo: false,
+    })
+  }, [scanner, showBanner])
+
+  useEffect(() => {
+    handleHitRef.current = handleHit
+  }, [handleHit])
+
+  // 弹窗打开时锁定背景页面滚动
+  useEffect(() => {
+    document.body.style.overflow = pending ? 'hidden' : ''
+    return () => {
+      document.body.style.overflow = ''
+    }
+  }, [pending])
+
+  useEffect(() => {
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', handleBeforeUnload)
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload)
+  }, [])
+
+  useEffect(() => () => {
+    if (bannerImageUrlRef.current) {
+      URL.revokeObjectURL(bannerImageUrlRef.current)
+      bannerImageUrlRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    lockedRef.current = false
+    const startupTimer = window.setTimeout(() => {
+      void startScan()
+    }, 0)
+    return () => {
+      window.clearTimeout(startupTimer)
+      void scanner.stop()
+      if (toastTimerRef.current != null) {
+        window.clearTimeout(toastTimerRef.current)
+      }
+      if (bannerTimerRef.current != null) {
+        window.clearTimeout(bannerTimerRef.current)
+      }
+    }
+  }, [startScan, scanner])
+
+  function resumeScan() {
+    lockedRef.current = false
+    void startScan()
+  }
+
+  function handleManualEntry() {
+    lockedRef.current = true
+    void scanner.stop()
+    setPending({
+      fields: parseBarcode('').fields,
+      barcodeType: '一维码',
+      rawContent: '',
+      autoFocusCoilNo: true,
+    })
+  }
+
+  async function handlePhotoScan() {
+    const video = videoRef.current
+    if (!video || !cameraReady || photoScanning || pending) return
+    if (!video.videoWidth || !video.videoHeight) {
+      showBanner('摄像头画面尚未就绪，请稍后重试')
+      return
+    }
+
+    lockedRef.current = true
+    setPhotoScanning(true)
+    let ocrPhoto: Blob | undefined
+
+    try {
+      const canvas = document.createElement('canvas')
+      const context = canvas.getContext('2d')
+      if (!context) throw new Error('无法创建照片画布')
+
+      const displayAspect = video.clientWidth / video.clientHeight
+      const sourceAspect = video.videoWidth / video.videoHeight
+      let sourceX = 0
+      let sourceY = 0
+      let sourceWidth = video.videoWidth
+      let sourceHeight = video.videoHeight
+      if (displayAspect > 0 && sourceAspect > displayAspect) {
+        sourceWidth = video.videoHeight * displayAspect
+        sourceX = (video.videoWidth - sourceWidth) / 2
+      } else if (displayAspect > 0 && sourceAspect < displayAspect) {
+        sourceHeight = video.videoWidth / displayAspect
+        sourceY = (video.videoHeight - sourceHeight) / 2
+      }
+
+      const roiWidth = sourceWidth * OCR_CAPTURE_SCALE_X
+      const roiHeight = sourceHeight * OCR_CAPTURE_SCALE_Y
+      sourceX += (sourceWidth - roiWidth) / 2
+      sourceY += (sourceHeight - roiHeight) / 2
+      sourceWidth = roiWidth
+      sourceHeight = roiHeight
+
+      canvas.width = Math.round(sourceWidth)
+      canvas.height = Math.round(sourceHeight)
+      context.drawImage(
+        video,
+        sourceX,
+        sourceY,
+        sourceWidth,
+        sourceHeight,
+        0,
+        0,
+        canvas.width,
+        canvas.height,
+      )
+      ocrPhoto = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob((blob) => {
+          if (blob) resolve(blob)
+          else reject(new Error('拍照失败，请重试'))
+        }, 'image/jpeg', 0.95)
+      })
+
+      const result = await recognizeCoilNumber(ocrPhoto)
+      if (!result.coilNo) {
+        const validCandidates = result.candidates
+          .filter((candidate) => candidate.validFormat)
+          .map(
+            (candidate) =>
+              `${candidate.coilNo}（${Math.round(candidate.confidence)}%${candidate.nearbyWeightKg != null ? `，邻近重量 ${candidate.nearbyWeightKg} KG` : ''}）`,
+          )
+        const invalidCandidates = result.candidates
+          .filter((candidate) => !candidate.validFormat)
+          .map((candidate) => `${candidate.coilNo}（${Math.round(candidate.confidence)}%）`)
+        const reasons: string[] = []
+        if (result.failureReasons.includes('ambiguous')) {
+          reasons.push(`多个钢卷号候选无法区分：${validCandidates.slice(0, 4).join('、')}`)
+        }
+        if (result.failureReasons.includes('low-confidence')) {
+          reasons.push(
+            `格式正确但置信度不足（门槛 ${COIL_OCR_CONFIDENCE_THRESHOLD}%）：${validCandidates.slice(0, 4).join('、')}`,
+          )
+        }
+        if (result.failureReasons.includes('invalid-format')) {
+          reasons.push(
+            `候选格式不符：${invalidCandidates.slice(0, 4).join('、')}`,
+          )
+        }
+        if (result.failureReasons.includes('not-found')) {
+          reasons.push('没有识别到钢卷号')
+        }
+        showBanner(
+          `${reasons.join('；')}。请核对后手动录入。`,
+          10000,
+          ocrPhoto,
+        )
+        handleManualEntry()
+        return
+      }
+
+      await scanner.stop()
+      const parsed = parseBarcode(result.coilNo)
+      parsed.fields.netWeightKg = result.netWeightKg
+      setPending({
+        fields: parsed.fields,
+        barcodeType: '一维码',
+        rawContent: result.text.trim(),
+        autoFocusCoilNo: false,
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'OCR 识别失败'
+      showBanner(`OCR 识别失败：${message}。已打开手动录入。`, 10000, ocrPhoto)
+      handleManualEntry()
+    } finally {
+      setPhotoScanning(false)
+    }
+  }
+
+  function handleConfirm() {
+    if (!pending) return
+    if (
+      !Number.isInteger(location.row) ||
+      location.row < 0 ||
+      !Number.isInteger(location.layer) ||
+      location.layer < LOCATION_LIMITS.layer.min ||
+      location.layer > LOCATION_LIMITS.layer.max ||
+      !Number.isInteger(location.slot) ||
+      location.slot < LOCATION_LIMITS.slot.min ||
+      location.slot > LOCATION_LIMITS.slot.max
+    ) {
+      showBanner('库位无效：排号需为非负整数，层号需为1-3，序号需为1-22')
+      return
+    }
+
+    const coilNo = pending.fields.coilNo.trim()
+    if (!isValidCoilNumber(coilNo)) {
+      showBanner('钢卷号格式应为：首位字母 + 八位数字 + 末位字母或数字')
+      return
+    }
+    const next: ScanRecord = {
+      ...pending.fields,
+      coilNo,
+      row: location.row,
+      layer: location.layer,
+      slot: location.slot,
+      location: formatLocation(location),
+      barcodeType: pending.barcodeType,
+      rawContent: pending.rawContent || coilNo,
+      scannedAt: new Date().toLocaleString('zh-CN', { hour12: false }),
+    }
+    const hasLocationCollision = records.some(
+      (item) =>
+        item.row === next.row &&
+        item.layer === next.layer &&
+        item.slot === next.slot,
+    )
+    if (
+      hasLocationCollision &&
+      !window.confirm(`库位 ${next.location} 重合，请检查是否正确。`)
+    ) {
+      return
+    }
+
+    const duplicateCoilIndex = records.findIndex((item) => item.coilNo === next.coilNo)
+    const shouldOverwriteCoil = duplicateCoilIndex >= 0
+    if (shouldOverwriteCoil) {
+      const confirmed = window.confirm(`钢卷号 ${next.coilNo} 已存在，确定覆盖吗？`)
+      if (!confirmed) {
+        setPending(null)
+        resumeScan()
+        return
+      }
+    }
+    // 新记录追加到末尾
+    const nextRecords =
+      shouldOverwriteCoil
+        ? records.map((item, index) =>
+            index === duplicateCoilIndex ? next : item,
+          )
+        : [...records, next]
+    setRecords(nextRecords)
+    saveRecords(nextRecords)
+    saveLastLocation(location)
+    setPending(null)
+    dismissBanner()
+    setToast('信息录入成功')
+    if (toastTimerRef.current != null) {
+      window.clearTimeout(toastTimerRef.current)
+    }
+    toastTimerRef.current = window.setTimeout(() => setToast(''), 2000)
+    resumeScan()
+  }
+
+  function handleCancel() {
+    setPending(null)
+    resumeScan()
+  }
+
+  function handleClear() {
+    if (!window.confirm('确认清空全部盘点记录？此操作不可恢复。')) return
+    if (!window.confirm('再次确认：真的要清空全部记录吗？')) return
+    setRecords([])
+    clearAllData()
+  }
+
+  async function handleTorch() {
+    const next: TorchMode =
+      torchMode === 'off' ? 'on' : torchMode === 'on' ? 'auto' : 'off'
+    const ok = await scanner.setTorchMode(next)
+    if (ok) {
+      setTorchMode(next)
+    } else {
+      showBanner('当前设备无法切换闪光灯')
+    }
+  }
+
+  async function handleExport() {
+    if (records.length === 0) {
+      window.alert('暂无记录可导出')
+      return
+    }
+    try {
+      const { exportRecords } = await import('./utils/excel')
+      exportRecords(records)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '未知错误'
+      showBanner(`Excel导出失败：${message}`)
+    }
+  }
+
+  const preview = records.slice(-8).reverse()
+  const formatTons = (tons: number) => Number(tons.toFixed(3))
+  const recordsStorageSize = useMemo(
+    () => getRecordsStorageSize(records),
+    [records],
+  )
+
+  return (
+    <div className="page">
+      {banner ? (
+        <div className="scan-alert" role="alert">
+          {banner}
+          {bannerImageUrl ? (
+            <img
+              className="scan-alert-image"
+              src={bannerImageUrl}
+              alt="实际用于 OCR 识别的图片"
+            />
+          ) : null}
+        </div>
+      ) : null}
+      <h1>{todayText()}仓库盘点采集</h1>
+      {!cameraReady ? (
+        <button type="button" className="primary camera-btn" onClick={() => void startScan()}>
+          点击开启摄像头
+        </button>
+      ) : null}
+
+      <div className="video-wrap">
+        <video ref={videoRef} muted playsInline autoPlay />
+        <div className="scan-mode-label">条形码自动扫描</div>
+        <div className="ocr-guide" aria-hidden="true" />
+        {cameraReady && !photoScanning ? (
+          <button
+            type="button"
+            className={`torch-btn${torchMode === 'on' ? ' torch-on' : torchMode === 'auto' ? ' torch-auto' : ''}`}
+            onClick={() => void handleTorch()}
+          >
+            闪光灯{torchMode === 'on' ? '·开' : torchMode === 'auto' ? '·自动' : ''}
+          </button>
+        ) : null}
+        {toast ? (
+          <div className="toast" role="status">
+            {toast}
+          </div>
+        ) : null}
+      </div>
+      <div className="photo-actions">
+        <button
+          type="button"
+          className="add-btn"
+          aria-label="手动添加钢卷号"
+          title="手动添加钢卷号"
+          disabled={photoScanning || Boolean(pending)}
+          onClick={handleManualEntry}
+        >
+          +
+        </button>
+        <button
+          type="button"
+          className="primary photo-btn"
+          disabled={!cameraReady || photoScanning || Boolean(pending)}
+          onClick={() => void handlePhotoScan()}
+        >
+          {photoScanning ? '正在识别...' : '拍照 OCR 识别'}
+        </button>
+      </div>
+      {photoScanning ? (
+        <p className="photo-status" role="status">
+          正在加载识别引擎并识别照片；首次使用可能需要一些时间，请保持页面打开。
+        </p>
+      ) : null}
+
+      <section className="card">
+        <LocationBoard location={location} onChange={updateLocation} />
+      </section>
+
+      <p className="count">
+        已扫描数量：{records.length}件（数据存储：{formatStorageSize(recordsStorageSize)}）
+      </p>
+
+      <div className="actions">
+        <button type="button" className="primary" onClick={handleExport}>
+          导出 Excel
+        </button>
+      </div>
+
+      <section className="card">
+        <h2>最近扫描记录</h2>
+        {preview.length === 0 ? (
+          <p className="empty">暂无记录</p>
+        ) : (
+          <ul className="list">
+            {preview.map((item) => (
+              <li key={`${item.coilNo}-${item.scannedAt}`}>
+                <div className="rec-main">
+                  <strong>{item.coilNo}</strong>
+                  <span className="rec-time">{item.scannedAt}</span>
+                </div>
+                <span className="rec-tons">
+                  {item.netWeightKg != null ? `${formatTons(item.netWeightKg / 1000)} 吨` : '-'}
+                </span>
+                <span className="rec-loc">{item.location}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {pending ? (
+        <div className="mask">
+          <div className="dialog">
+            <button
+              type="button"
+              className="dialog-close"
+              aria-label="关闭"
+              onClick={handleCancel}
+            >
+              ×
+            </button>
+            <h2>确认钢卷信息</h2>
+            <dl>
+              <div>
+                <dt>钢卷号</dt>
+                <dd>
+                  <input
+                    className="coil-input"
+                    type="text"
+                    lang="en"
+                    inputMode="text"
+                    autoCapitalize="characters"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    aria-label="钢卷号"
+                    autoFocus={pending.autoFocusCoilNo}
+                    value={pending.fields.coilNo}
+                    onChange={(event) => {
+                      setPending((current) =>
+                        current
+                          ? {
+                              ...current,
+                              fields: { ...current.fields, coilNo: event.target.value },
+                            }
+                          : current,
+                      )
+                    }}
+                  />
+                </dd>
+              </div>
+              <div>
+                <dt>净重（KG）</dt>
+                <dd>
+                  <input
+                    className="weight-input"
+                    type="number"
+                    inputMode="numeric"
+                    min="0"
+                    step="any"
+                    aria-label="净重（KG）"
+                    value={pending.fields.netWeightKg ?? ''}
+                    onChange={(event) => {
+                      const input = event.target.value
+                      const parsedWeight = input === '' ? null : Number(input)
+                      const netWeightKg =
+                        parsedWeight == null || !Number.isFinite(parsedWeight)
+                          ? null
+                          : Math.max(0, parsedWeight)
+                      setPending((current) =>
+                        current
+                          ? {
+                              ...current,
+                              fields: { ...current.fields, netWeightKg },
+                            }
+                          : current,
+                      )
+                    }}
+                  />
+                </dd>
+              </div>
+              <div>
+                <dt>吨数</dt>
+                <dd>
+                  <span className="weight-conversion">
+                    {pending.fields.netWeightKg != null
+                      ? `${Number((pending.fields.netWeightKg / 1000).toFixed(3))} 吨`
+                      : ''}
+                  </span>
+                </dd>
+              </div>
+            </dl>
+            <h2>库位调整</h2>
+            <LocationInputs location={location} onChange={updateLocationValue} />
+            <div className="dialog-actions">
+              <button type="button" className="primary" onClick={handleConfirm}>
+                确定
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      <button type="button" className="danger clear-all" onClick={handleClear}>
+        清空全部记录
+      </button>
+    </div>
+  )
+}
