@@ -24,6 +24,38 @@ export function formatLocation(location: Location): string {
   return `${location.row}-${location.layer}-${location.slot}`
 }
 
+export function getNextAutomaticLocation(location: Location, reverse = false): Location {
+  const isForward = (location.row % 2 !== 0) !== reverse
+  const slotIndex = isForward
+    ? location.slot - LOCATION_LIMITS.slot.min
+    : LOCATION_LIMITS.slot.max - location.slot
+  const firstLayer = slotIndex % 2 === 0 ? 1 : 2
+
+  if (location.layer === firstLayer) {
+    return { ...location, layer: firstLayer === 1 ? 2 : 1 }
+  }
+
+  const nextSlotIndex = slotIndex + 1
+  const slotCount = LOCATION_LIMITS.slot.max - LOCATION_LIMITS.slot.min + 1
+  if (nextSlotIndex < slotCount) {
+    return {
+      row: location.row,
+      layer: nextSlotIndex % 2 === 0 ? 1 : 2,
+      slot: isForward
+        ? LOCATION_LIMITS.slot.min + nextSlotIndex
+        : LOCATION_LIMITS.slot.max - nextSlotIndex,
+    }
+  }
+
+  const nextRow = location.row + 1
+  const nextRowIsForward = (nextRow % 2 !== 0) !== reverse
+  return {
+    row: nextRow,
+    layer: 1,
+    slot: nextRowIsForward ? LOCATION_LIMITS.slot.min : LOCATION_LIMITS.slot.max,
+  }
+}
+
 export function getRecordsStorageSize(records: ScanRecord[]): number {
   return new TextEncoder().encode(JSON.stringify(records)).byteLength
 }

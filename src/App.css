@@ -33,6 +33,19 @@ h1 {
   text-align: center;
 }
 
+.page-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 14px;
+}
+
+.page-header h1 {
+  flex: 1;
+  margin: 0;
+  font-size: clamp(15px, 5vw, 19px);
+}
+
 h2 {
   font-size: 15px;
   margin: 0 0 12px;
@@ -281,6 +294,57 @@ button:active {
 
 .actions button {
   flex: 1;
+}
+
+.settings-actions {
+  margin: -8px 0 14px;
+}
+
+.settings-button {
+  width: 100%;
+}
+
+.settings-menu {
+  display: grid;
+  gap: 12px;
+  margin-top: -6px;
+}
+
+.setting-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.setting-description {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.setting-description strong {
+  font-size: 14px;
+}
+
+.setting-description span {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.setting-toggle {
+  flex: none;
+  min-width: 60px;
+  min-height: 36px;
+  padding: 4px 8px;
+  font-size: 13px;
+}
+
+.setting-toggle.is-enabled {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
 }
 
 .list {
@@ -570,4 +634,3 @@ dd {
     transform: translate(-50%, -50%);
   }
 }
-

@@ -11,6 +11,7 @@ import {
   clampLocationValue,
   clearAllData,
   formatLocation,
+  getNextAutomaticLocation,
   getRecordsStorageSize,
   LOCATION_LIMITS,
   loadLastLocation,
@@ -195,6 +196,9 @@ export default function App() {
 
   const [records, setRecords] = useState<ScanRecord[]>(() => loadRecords())
   const [location, setLocation] = useState<Location>(() => loadLastLocation())
+  const [autoLocationEnabled, setAutoLocationEnabled] = useState(false)
+  const [reverseLocationEnabled, setReverseLocationEnabled] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const [pending, setPending] = useState<PendingScan | null>(null)
   const [cameraReady, setCameraReady] = useState(false)
   const [photoScanning, setPhotoScanning] = useState(false)
@@ -415,7 +419,7 @@ export default function App() {
           .filter((candidate) => candidate.validFormat)
           .map(
             (candidate) =>
-              `${candidate.coilNo}（${Math.round(candidate.confidence)}%${candidate.nearbyWeightKg != null ? `，邻近重量 ${candidate.nearbyWeightKg} KG` : ''}）`,
+              `${candidate.coilNo}（${Math.round(candidate.confidence)}%${candidate.nearbyWeightKg != null ? `，识别重量 ${candidate.nearbyWeightKg} KG` : ''}）`,
           )
         const invalidCandidates = result.candidates
           .filter((candidate) => !candidate.validFormat)
@@ -528,7 +532,11 @@ export default function App() {
         : [...records, next]
     setRecords(nextRecords)
     saveRecords(nextRecords)
-    saveLastLocation(location)
+    const followingLocation = autoLocationEnabled
+      ? getNextAutomaticLocation(location, reverseLocationEnabled)
+      : location
+    setLocation(followingLocation)
+    saveLastLocation(followingLocation)
     setPending(null)
     dismissBanner()
     setToast('信息录入成功')
@@ -597,7 +605,9 @@ export default function App() {
           ) : null}
         </div>
       ) : null}
-      <h1>{todayText()}仓库盘点采集</h1>
+      <header className="page-header">
+        <h1>{todayText()}仓库盘点采集</h1>
+      </header>
       {!cameraReady ? (
         <button type="button" className="primary camera-btn" onClick={() => void startScan()}>
           点击开启摄像头
@@ -662,6 +672,49 @@ export default function App() {
           导出 Excel
         </button>
       </div>
+      <div className="settings-actions">
+        <button
+          type="button"
+          className="settings-button"
+          aria-expanded={settingsOpen}
+          aria-controls="app-settings-menu"
+          onClick={() => setSettingsOpen((open) => !open)}
+        >
+          {settingsOpen ? '收起设置' : '设置'}
+        </button>
+      </div>
+      {settingsOpen ? (
+        <section className="settings-menu card" id="app-settings-menu" aria-label="设置菜单">
+          <div className="setting-item">
+            <div className="setting-description">
+              <strong>自动推进库位</strong>
+              <span>每次保存成功后自动推进库位</span>
+            </div>
+            <button
+              type="button"
+              className={`setting-toggle${autoLocationEnabled ? ' is-enabled' : ''}`}
+              aria-pressed={autoLocationEnabled}
+              onClick={() => setAutoLocationEnabled((enabled) => !enabled)}
+            >
+              {autoLocationEnabled ? '开启' : '关闭'}
+            </button>
+          </div>
+          <div className="setting-item">
+            <div className="setting-description">
+              <strong>反向库位顺序</strong>
+              <span>反转蛇形方向，互换奇数排和偶数排的扫描方向</span>
+            </div>
+            <button
+              type="button"
+              className={`setting-toggle${reverseLocationEnabled ? ' is-enabled' : ''}`}
+              aria-pressed={reverseLocationEnabled}
+              onClick={() => setReverseLocationEnabled((enabled) => !enabled)}
+            >
+              {reverseLocationEnabled ? '开启' : '关闭'}
+            </button>
+          </div>
+        </section>
+      ) : null}
 
       <section className="card">
         <h2>最近扫描记录</h2>
