@@ -29,10 +29,15 @@ export function getNextAutomaticLocation(location: Location, reverse = false): L
   const slotIndex = isForward
     ? location.slot - LOCATION_LIMITS.slot.min
     : LOCATION_LIMITS.slot.max - location.slot
-  const firstLayer = slotIndex % 2 === 0 ? 1 : 2
+  const firstLayer = isForward
+    ? LOCATION_LIMITS.layer.min
+    : LOCATION_LIMITS.layer.min + 1
+  const secondLayer = isForward
+    ? LOCATION_LIMITS.layer.min + 1
+    : LOCATION_LIMITS.layer.min
 
   if (location.layer === firstLayer) {
-    return { ...location, layer: firstLayer === 1 ? 2 : 1 }
+    return { ...location, layer: secondLayer }
   }
 
   const nextSlotIndex = slotIndex + 1
@@ -40,7 +45,7 @@ export function getNextAutomaticLocation(location: Location, reverse = false): L
   if (nextSlotIndex < slotCount) {
     return {
       row: location.row,
-      layer: nextSlotIndex % 2 === 0 ? 1 : 2,
+      layer: firstLayer,
       slot: isForward
         ? LOCATION_LIMITS.slot.min + nextSlotIndex
         : LOCATION_LIMITS.slot.max - nextSlotIndex,
@@ -49,9 +54,12 @@ export function getNextAutomaticLocation(location: Location, reverse = false): L
 
   const nextRow = location.row + 1
   const nextRowIsForward = (nextRow % 2 !== 0) !== reverse
+  const nextRowFirstLayer = nextRowIsForward
+    ? LOCATION_LIMITS.layer.min
+    : LOCATION_LIMITS.layer.min + 1
   return {
     row: nextRow,
-    layer: 1,
+    layer: nextRowFirstLayer,
     slot: nextRowIsForward ? LOCATION_LIMITS.slot.min : LOCATION_LIMITS.slot.max,
   }
 }
@@ -100,4 +108,5 @@ export function saveLastLocation(location: Location): void {
 
 export function clearAllData(): void {
   localStorage.removeItem(RECORDS_KEY)
+  localStorage.removeItem(LOCATION_KEY)
 }

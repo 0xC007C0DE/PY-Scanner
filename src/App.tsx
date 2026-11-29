@@ -10,6 +10,7 @@ import {
 import {
   clampLocationValue,
   clearAllData,
+  DEFAULT_LOCATION,
   formatLocation,
   getNextAutomaticLocation,
   getRecordsStorageSize,
@@ -25,6 +26,8 @@ type PendingScan = {
   barcodeType: ScanRecord['barcodeType']
   rawContent: string
   autoFocusCoilNo: boolean
+  netWeightInput: string
+  location: Location
 }
 
 let audioCtx: AudioContext | null = null
@@ -196,7 +199,7 @@ export default function App() {
 
   const [records, setRecords] = useState<ScanRecord[]>(() => loadRecords())
   const [location, setLocation] = useState<Location>(() => loadLastLocation())
-  const [autoLocationEnabled, setAutoLocationEnabled] = useState(false)
+  const [autoLocationEnabled, setAutoLocationEnabled] = useState(true)
   const [reverseLocationEnabled, setReverseLocationEnabled] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [pending, setPending] = useState<PendingScan | null>(null)
@@ -242,7 +245,11 @@ export default function App() {
   }
 
   const updateLocationValue = (part: keyof Location, value: number) => {
-    setLocation((prev) => ({ ...prev, [part]: value }))
+    setPending((current) =>
+      current
+        ? { ...current, location: { ...current.location, [part]: value } }
+        : current,
+    )
   }
 
   const startScan = useCallback(async () => {
@@ -291,8 +298,10 @@ export default function App() {
       barcodeType,
       rawContent: hit.text,
       autoFocusCoilNo: false,
+      netWeightInput: parsed.fields.netWeightKg == null ? '' : String(parsed.fields.netWeightKg),
+      location: { ...location },
     })
-  }, [scanner, showBanner])
+  }, [location, scanner, showBanner])
 
   useEffect(() => {
     handleHitRef.current = handleHit
@@ -352,6 +361,8 @@ export default function App() {
       barcodeType: '一维码',
       rawContent: '',
       autoFocusCoilNo: true,
+      netWeightInput: '',
+      location: { ...location },
     })
   }
 
@@ -458,6 +469,8 @@ export default function App() {
         barcodeType: '一维码',
         rawContent: result.text.trim(),
         autoFocusCoilNo: false,
+        netWeightInput: result.netWeightKg == null ? '' : String(result.netWeightKg),
+        location: { ...location },
       })
     } catch (error) {
       const message = error instanceof Error ? error.message : 'OCR 识别失败'
@@ -470,15 +483,16 @@ export default function App() {
 
   function handleConfirm() {
     if (!pending) return
+    const pendingLocation = pending.location
     if (
-      !Number.isInteger(location.row) ||
-      location.row < 0 ||
-      !Number.isInteger(location.layer) ||
-      location.layer < LOCATION_LIMITS.layer.min ||
-      location.layer > LOCATION_LIMITS.layer.max ||
-      !Number.isInteger(location.slot) ||
-      location.slot < LOCATION_LIMITS.slot.min ||
-      location.slot > LOCATION_LIMITS.slot.max
+      !Number.isInteger(pendingLocation.row) ||
+      pendingLocation.row < 0 ||
+      !Number.isInteger(pendingLocation.layer) ||
+      pendingLocation.layer < LOCATION_LIMITS.layer.min ||
+      pendingLocation.layer > LOCATION_LIMITS.layer.max ||
+      !Number.isInteger(pendingLocation.slot) ||
+      pendingLocation.slot < LOCATION_LIMITS.slot.min ||
+      pendingLocation.slot > LOCATION_LIMITS.slot.max
     ) {
       showBanner('库位无效：排号需为非负整数，层号需为1-3，序号需为1-22')
       return
@@ -489,13 +503,18 @@ export default function App() {
       showBanner('钢卷号格式应为：首位字母 + 八位数字 + 末位字母或数字')
       return
     }
+    if (pending.netWeightInput !== '' && !/^\d{4,5}$/.test(pending.netWeightInput)) {
+      showBanner('净重需为4至5位数字')
+      return
+    }
     const next: ScanRecord = {
       ...pending.fields,
       coilNo,
-      row: location.row,
-      layer: location.layer,
-      slot: location.slot,
-      location: formatLocation(location),
+      netWeightKg: pending.netWeightInput === '' ? null : Number(pending.netWeightInput),
+      row: pendingLocation.row,
+      layer: pendingLocation.layer,
+      slot: pendingLocation.slot,
+      location: formatLocation(pendingLocation),
       barcodeType: pending.barcodeType,
       rawContent: pending.rawContent || coilNo,
       scannedAt: new Date().toLocaleString('zh-CN', { hour12: false }),
@@ -533,8 +552,8 @@ export default function App() {
     setRecords(nextRecords)
     saveRecords(nextRecords)
     const followingLocation = autoLocationEnabled
-      ? getNextAutomaticLocation(location, reverseLocationEnabled)
-      : location
+      ? getNextAutomaticLocation(pendingLocation, reverseLocationEnabled)
+      : pendingLocation
     setLocation(followingLocation)
     saveLastLocation(followingLocation)
     setPending(null)
@@ -557,6 +576,7 @@ export default function App() {
     if (!window.confirm('再次确认：真的要清空全部记录吗？')) return
     setRecords([])
     clearAllData()
+    setLocation({ ...DEFAULT_LOCATION })
   }
 
   async function handleTorch() {
@@ -687,8 +707,8 @@ export default function App() {
         <section className="settings-menu card" id="app-settings-menu" aria-label="设置菜单">
           <div className="setting-item">
             <div className="setting-description">
-              <strong>自动推进库位</strong>
-              <span>每次保存成功后自动推进库位</span>
+              <strong>自动变换库位</strong>
+              <span>每记录一条数据后自动变换到下一库位</span>
             </div>
             <button
               type="button"
@@ -701,8 +721,8 @@ export default function App() {
           </div>
           <div className="setting-item">
             <div className="setting-description">
-              <strong>反向库位顺序</strong>
-              <span>反转蛇形方向，互换奇数排和偶数排的扫描方向</span>
+              <strong>反向采集顺序</strong>
+              <span>交换奇数排和偶数排的采集方向</span>
             </div>
             <button
               type="button"
@@ -763,6 +783,7 @@ export default function App() {
                     autoCorrect="off"
                     spellCheck={false}
                     aria-label="钢卷号"
+                    maxLength={10}
                     autoFocus={pending.autoFocusCoilNo}
                     value={pending.fields.coilNo}
                     onChange={(event) => {
@@ -783,23 +804,22 @@ export default function App() {
                 <dd>
                   <input
                     className="weight-input"
-                    type="number"
+                    type="text"
                     inputMode="numeric"
-                    min="0"
-                    step="any"
+                    maxLength={5}
+                    minLength={4}
+                    pattern="[0-9]{4,5}"
                     aria-label="净重（KG）"
-                    value={pending.fields.netWeightKg ?? ''}
+                    value={pending.netWeightInput}
                     onChange={(event) => {
                       const input = event.target.value
-                      const parsedWeight = input === '' ? null : Number(input)
-                      const netWeightKg =
-                        parsedWeight == null || !Number.isFinite(parsedWeight)
-                          ? null
-                          : Math.max(0, parsedWeight)
+                      if (!/^\d{0,5}$/.test(input)) return
+                      const netWeightKg = input === '' ? null : Number(input)
                       setPending((current) =>
                         current
                           ? {
                               ...current,
+                              netWeightInput: input,
                               fields: { ...current.fields, netWeightKg },
                             }
                           : current,
@@ -820,7 +840,7 @@ export default function App() {
               </div>
             </dl>
             <h2>库位调整</h2>
-            <LocationInputs location={location} onChange={updateLocationValue} />
+            <LocationInputs location={pending.location} onChange={updateLocationValue} />
             <div className="dialog-actions">
               <button type="button" className="primary" onClick={handleConfirm}>
                 确定
