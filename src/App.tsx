@@ -104,10 +104,14 @@ function LocationDigit({
 function LocationDigitInput({
   label,
   value,
+  min,
+  max,
   onChange,
 }: {
   label: string
   value: number
+  min?: number
+  max?: number
   onChange: (next: number) => void
 }) {
   return (
@@ -117,6 +121,9 @@ function LocationDigitInput({
         className="digit-input"
         type="number"
         inputMode="numeric"
+        min={min}
+        max={max}
+        step={1}
         value={Number.isFinite(value) ? value : ''}
         onChange={(event) => {
           onChange(event.currentTarget.valueAsNumber)
@@ -138,6 +145,8 @@ function LocationInputs({
       <LocationDigitInput
         label="排号"
         value={location.row}
+        min={LOCATION_LIMITS.row.min}
+        max={LOCATION_LIMITS.row.max}
         onChange={(value) => onChange('row', value)}
       />
       <span className="digit-sep">-</span>
@@ -168,6 +177,8 @@ function LocationBoard({
       <LocationDigit
         label="排号"
         value={location.row}
+        min={LOCATION_LIMITS.row.min}
+        max={LOCATION_LIMITS.row.max}
         onChange={(direction) => onChange('row', direction)}
       />
       <span className="digit-sep">-</span>
@@ -247,7 +258,16 @@ export default function App() {
   const updateLocationValue = (part: keyof Location, value: number) => {
     setPending((current) =>
       current
-        ? { ...current, location: { ...current.location, [part]: value } }
+        ? {
+            ...current,
+            location: {
+              ...current.location,
+              [part]:
+                part === 'row' && Number.isFinite(value)
+                  ? clampLocationValue(part, value)
+                  : value,
+            },
+          }
         : current,
     )
   }
@@ -454,7 +474,7 @@ export default function App() {
         }
         showBanner(
           `${reasons.join('；')}。请核对后手动录入。`,
-          10000,
+          60000,
           ocrPhoto,
         )
         handleManualEntry()
@@ -474,7 +494,7 @@ export default function App() {
       })
     } catch (error) {
       const message = error instanceof Error ? error.message : 'OCR 识别失败'
-      showBanner(`OCR 识别失败：${message}。已打开手动录入。`, 10000, ocrPhoto)
+      showBanner(`OCR 识别失败：${message}。已打开手动录入。`, 60000, ocrPhoto)
       handleManualEntry()
     } finally {
       setPhotoScanning(false)
@@ -483,10 +503,12 @@ export default function App() {
 
   function handleConfirm() {
     if (!pending) return
+    dismissBanner()
     const pendingLocation = pending.location
     if (
       !Number.isInteger(pendingLocation.row) ||
-      pendingLocation.row < 0 ||
+      pendingLocation.row < LOCATION_LIMITS.row.min ||
+      pendingLocation.row > LOCATION_LIMITS.row.max ||
       !Number.isInteger(pendingLocation.layer) ||
       pendingLocation.layer < LOCATION_LIMITS.layer.min ||
       pendingLocation.layer > LOCATION_LIMITS.layer.max ||
@@ -494,7 +516,7 @@ export default function App() {
       pendingLocation.slot < LOCATION_LIMITS.slot.min ||
       pendingLocation.slot > LOCATION_LIMITS.slot.max
     ) {
-      showBanner('库位无效：排号需为非负整数，层号需为1-3，序号需为1-22')
+      showBanner('库位无效：排号需为0-99，层号需为1-3，序号需为1-22')
       return
     }
 
@@ -567,6 +589,7 @@ export default function App() {
   }
 
   function handleCancel() {
+    dismissBanner()
     setPending(null)
     resumeScan()
   }

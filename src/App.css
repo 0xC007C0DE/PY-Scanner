@@ -354,10 +354,10 @@ button:active {
 }
 
 .list li {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 70px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 70px 72px;
+  align-items: center;
+  gap: 8px;
   padding: 10px 2px;
   border-bottom: 1px solid var(--border);
   font-size: 14px;
@@ -380,7 +380,7 @@ button:active {
 }
 
 .list .rec-time {
-  font-size: 11px;
+  font-size: 10px;
   white-space: normal;
 }
 
@@ -392,6 +392,13 @@ button:active {
 
 .rec-tons {
   font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.rec-loc {
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
 }
 
 .clear-all {
@@ -540,7 +547,7 @@ dd {
 }
 
 .digits-input .digit-sep {
-  transform: none;
+  transform: translateY(9px);
   font-size: 20px;
 }
 
@@ -576,7 +583,7 @@ dd {
   border-bottom: 1px solid #eab308;
   box-shadow: 0 4px 16px rgba(161, 98, 7, 0.2);
   animation: banner-in 0.2s ease-out;
-  max-height: 40vh;
+  max-height: 24vh;
   overflow: auto;
   pointer-events: auto;
   overflow-wrap: anywhere;
@@ -584,8 +591,8 @@ dd {
 
 .scan-alert-image {
   display: block;
-  max-width: min(240px, 80vw);
-  max-height: 22vh;
+  max-width: min(200px, 70vw);
+  max-height: 12vh;
   margin: 8px auto 0;
   object-fit: contain;
   border: 1px solid rgba(113, 63, 18, 0.35);

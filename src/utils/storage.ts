@@ -5,13 +5,13 @@ const LOCATION_KEY = 'coil-inventory-last-location'
 
 export const DEFAULT_LOCATION: Location = { row: 1, layer: 1, slot: 1 }
 export const LOCATION_LIMITS = {
+  row: { min: 0, max: 99 },
   layer: { min: 1, max: 3 },
   slot: { min: 1, max: 22 },
 } as const
 
 export function clampLocationValue(part: keyof Location, value: number): number {
   const integer = Number.isFinite(value) ? Math.trunc(value) : DEFAULT_LOCATION[part]
-  if (part === 'row') return Math.max(0, integer)
   const { min, max } = LOCATION_LIMITS[part]
   return Math.min(max, Math.max(min, integer))
 }
@@ -52,7 +52,10 @@ export function getNextAutomaticLocation(location: Location, reverse = false): L
     }
   }
 
-  const nextRow = location.row + 1
+  const nextRow =
+    location.row >= LOCATION_LIMITS.row.max
+      ? LOCATION_LIMITS.row.min
+      : location.row + 1
   const nextRowIsForward = (nextRow % 2 !== 0) !== reverse
   const nextRowFirstLayer = nextRowIsForward
     ? LOCATION_LIMITS.layer.min
@@ -93,7 +96,7 @@ export function loadLastLocation(): Location {
     if (!raw) return { ...DEFAULT_LOCATION }
     const parsed = JSON.parse(raw) as Location
     return {
-      row: normalizeLocationValue('row', parsed.row),
+      row: clampLocationValue('row', normalizeLocationValue('row', parsed.row)),
       layer: normalizeLocationValue('layer', parsed.layer),
       slot: normalizeLocationValue('slot', parsed.slot),
     }
