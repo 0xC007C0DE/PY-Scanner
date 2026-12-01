@@ -43,7 +43,7 @@ h1 {
 .page-header h1 {
   flex: 1;
   margin: 0;
-  font-size: clamp(15px, 5vw, 19px);
+  font-size: clamp(22px, 5vw, 15px);
 }
 
 h2 {
@@ -155,28 +155,76 @@ video {
 .torch-btn {
   position: absolute;
   top: 10px;
-  left: 10px;
+  right: 10px;
   z-index: 5;
-  min-height: 34px;
-  padding: 4px 14px;
-  font-size: 13px;
-  font-weight: 600;
+  width: 36px;
+  height: 36px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  opacity: 0.9;
+}
+
+.torch-btn img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.zoom-control {
+  position: absolute;
+  right: 12px;
+  bottom: 5%;
+  left: 12px;
+  z-index: 5;
+  display: flex;
+  justify-content: center;
+  background: transparent;
+  opacity: 0.35;
+  transition: opacity 150ms ease;
+}
+
+.zoom-control.is-active {
+  opacity: 1;
+}
+
+.zoom-control span {
+  font-size: 12px;
+  font-weight: bold;
+  line-height: 16px;
+  text-align: center;
+  color: red;
+}
+
+.zoom-control input[type='range'] {
+  width: 90%;
+  height: 32px;
+  margin: 0;
+  background: transparent;
+  accent-color: #fff5;
+  cursor: pointer;
+}
+
+.zoom-control.is-active input[type='range'] {
+  accent-color: var(--primary);
+}
+
+.zoom-indicator {
+  position: absolute;
+  top: 10%;
+  left: 50%;
+  z-index: 4;
+  transform: translateX(-50%);
+  padding: 6px 12px;
   border-radius: 999px;
-  background: rgba(0, 0, 0, 0.55);
+  background: rgba(0, 0, 0, 0.3);
   color: #fff;
-  border: 1px solid rgba(255, 255, 255, 0.35);
-  backdrop-filter: blur(4px);
-}
-
-.torch-btn.torch-on {
-  background: #f59e0b;
-  border-color: #f59e0b;
-  color: #1f2937;
-}
-
-.torch-btn.torch-auto {
-  background: #2563eb;
-  border-color: #2563eb;
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
 }
 
 .card {
