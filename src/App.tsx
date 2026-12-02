@@ -564,13 +564,11 @@ export default function App() {
         return
       }
     }
-    // 新记录追加到末尾
-    const nextRecords =
-      shouldOverwriteCoil
-        ? records.map((item, index) =>
-            index === duplicateCoilIndex ? next : item,
-          )
-        : [...records, next]
+    // 移除同钢卷号的旧记录，再将本次记录追加到末尾
+    const nextRecords = [
+      ...records.filter((item) => item.coilNo !== next.coilNo),
+      next,
+    ]
     setRecords(nextRecords)
     saveRecords(nextRecords)
     const followingLocation = autoLocationEnabled
