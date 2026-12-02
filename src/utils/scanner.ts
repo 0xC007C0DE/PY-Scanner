@@ -43,11 +43,25 @@ type LegacyNavigator = Navigator & {
 
 type FocusMediaTrackCapabilities = MediaTrackCapabilities & {
   focusMode?: string[]
-  zoom?: { min: number; max: number; step: number }
+}
+
+export type CameraZoomRange = {
+  min: number
+  max: number
+  step: number
+  current: number
+}
+
+type ZoomMediaTrackCapabilities = MediaTrackCapabilities & {
+  zoom?: { min: number; max: number; step?: number }
 }
 
 type FocusMediaTrackConstraintSet = MediaTrackConstraintSet & {
   focusMode?: ConstrainDOMString
+}
+
+type ZoomMediaTrackConstraintSet = MediaTrackConstraintSet & {
+  zoom?: number
 }
 
 function cameraError(message: string): Error {
@@ -490,5 +504,41 @@ export function createScanner() {
     return true
   }
 
-  return { start, stop, setTorchMode }
+  function getZoomRange(): CameraZoomRange | null {
+    const track = stream?.getVideoTracks()[0]
+    if (!track?.getCapabilities || !track.getSettings) return null
+
+    const capabilities = track.getCapabilities() as ZoomMediaTrackCapabilities
+    const zoom = capabilities.zoom
+    if (!zoom || !Number.isFinite(zoom.min) || !Number.isFinite(zoom.max) || zoom.max <= zoom.min) {
+      return null
+    }
+
+    const settings = track.getSettings() as MediaTrackSettings & { zoom?: number }
+    const current = settings.zoom ?? zoom.min
+    return {
+      min: zoom.min,
+      max: zoom.max,
+      step: zoom.step && zoom.step > 0 ? zoom.step : 0.1,
+      current: Math.min(zoom.max, Math.max(zoom.min, current)),
+    }
+  }
+
+  async function setZoom(value: number): Promise<boolean> {
+    const track = stream?.getVideoTracks()[0]
+    const range = getZoomRange()
+    if (!track?.applyConstraints || !range || !Number.isFinite(value)) return false
+
+    const zoom = Math.min(range.max, Math.max(range.min, value))
+    try {
+      await track.applyConstraints({
+        advanced: [{ zoom } as ZoomMediaTrackConstraintSet],
+      })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  return { start, stop, setTorchMode, getZoomRange, setZoom }
 }

@@ -17,9 +17,9 @@ export function exportRecords(records: ScanRecord[]): void {
 
   const now = new Date()
   const dateStr = `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日`
-  const timeStr = `${now.getHours().toString().padStart(2, '0')}${now
-    .getMinutes()
-    .toString()
-    .padStart(2, '0')}${now.getSeconds().toString().padStart(2, '0')}`
-  XLSX.writeFile(workbook, `${dateStr}仓库盘点数据-${timeStr}.xlsx`)
+  const timeStr = `${
+    now.getHours().toString().padStart(2, '0')}${
+    now.getMinutes().toString().padStart(2, '0')}${
+    now.getSeconds().toString().padStart(2, '0')}`
+  XLSX.writeFile(workbook, `${dateStr}仓库盘点数据(${timeStr}).xlsx`)
 }

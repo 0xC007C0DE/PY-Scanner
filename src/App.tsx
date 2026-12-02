@@ -2,7 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
 import type { CoilFields, Location, ScanRecord } from './types'
 import { isValidCoilNumber, parseBarcode } from './utils/parser'
-import { createScanner, type ScanHit, type TorchMode } from './utils/scanner'
+import {
+  createScanner,
+  type CameraZoomRange,
+  type ScanHit,
+  type TorchMode,
+} from './utils/scanner'
 import {
   COIL_OCR_CONFIDENCE_THRESHOLD,
   recognizeCoilNumber,
@@ -220,8 +225,13 @@ export default function App() {
   const [banner, setBanner] = useState('')
   const [bannerImageUrl, setBannerImageUrl] = useState<string | null>(null)
   const [torchMode, setTorchMode] = useState<TorchMode>('off')
+  const [cameraZoom, setCameraZoom] = useState<CameraZoomRange | null>(null)
+  const [zoomIndicator, setZoomIndicator] = useState<number | null>(null)
+  const [zoomControlActive, setZoomControlActive] = useState(false)
+  const zoomPreferenceRef = useRef<number | null>(null)
   const toastTimerRef = useRef<number | null>(null)
   const bannerTimerRef = useRef<number | null>(null)
+  const zoomIndicatorTimerRef = useRef<number | null>(null)
   const bannerImageUrlRef = useRef<string | null>(null)
 
   const dismissBanner = useCallback(() => {
@@ -277,13 +287,41 @@ export default function App() {
     if (!video) return
     try {
       await scanner.start(video, (hit) => handleHitRef.current(hit))
+      if (zoomPreferenceRef.current != null) {
+        const restored = await scanner.setZoom(zoomPreferenceRef.current)
+        if (!restored) {
+          showBanner('无法恢复镜头放大倍率')
+        }
+      }
       setCameraReady(true)
+      setCameraZoom(scanner.getZoomRange())
     } catch (error) {
       const text = error instanceof Error ? error.message : '摄像头启动失败'
       setCameraReady(false)
+      setCameraZoom(null)
       showBanner(`摄像头不可用：${text}`)
     }
   }, [scanner, showBanner])
+
+  async function handleZoomChange(value: number) {
+    setCameraZoom((current) => current ? { ...current, current: value } : current)
+    setZoomIndicator(value)
+    if (zoomIndicatorTimerRef.current != null) {
+      window.clearTimeout(zoomIndicatorTimerRef.current)
+    }
+    zoomIndicatorTimerRef.current = window.setTimeout(() => {
+      setZoomIndicator(null)
+      zoomIndicatorTimerRef.current = null
+    }, 1200)
+    const applied = await scanner.setZoom(value)
+    if (applied) {
+      zoomPreferenceRef.current = value
+      setCameraZoom(scanner.getZoomRange())
+      return
+    }
+    setCameraZoom(scanner.getZoomRange())
+    showBanner('当前设备无法调整镜头放大倍率')
+  }
 
   const handleHit = useCallback((hit: ScanHit) => {
     if (lockedRef.current) return
@@ -364,6 +402,9 @@ export default function App() {
       }
       if (bannerTimerRef.current != null) {
         window.clearTimeout(bannerTimerRef.current)
+      }
+      if (zoomIndicatorTimerRef.current != null) {
+        window.clearTimeout(zoomIndicatorTimerRef.current)
       }
     }
   }, [startScan, scanner])
@@ -662,11 +703,42 @@ export default function App() {
         {cameraReady && !photoScanning ? (
           <button
             type="button"
-            className={`torch-btn${torchMode === 'on' ? ' torch-on' : torchMode === 'auto' ? ' torch-auto' : ''}`}
+            className="torch-btn"
+            aria-label={`切换闪光灯，当前${torchMode === 'on' ? '开启' : torchMode === 'auto' ? '自动' : '关闭'}`}
+            title={`闪光灯：${torchMode === 'on' ? '开启' : torchMode === 'auto' ? '自动' : '关闭'}`}
             onClick={() => void handleTorch()}
           >
-            闪光灯{torchMode === 'on' ? '·开' : torchMode === 'auto' ? '·自动' : ''}
+            <img src={`/icons/flash_${torchMode}.png`} alt="" />
           </button>
+        ) : null}
+        {cameraReady && !photoScanning ? (
+          <div className={`zoom-control${zoomControlActive ? ' is-active' : ''}`}>
+            {cameraZoom ? (
+              <input
+                id="camera-zoom"
+                type="range"
+                min={cameraZoom.min}
+                max={cameraZoom.max}
+                step={cameraZoom.step}
+                value={cameraZoom.current}
+                aria-label="镜头放大倍率"
+                onPointerDown={() => setZoomControlActive(true)}
+                onPointerUp={() => setZoomControlActive(false)}
+                onPointerCancel={() => setZoomControlActive(false)}
+                onBlur={() => setZoomControlActive(false)}
+                onKeyDown={() => setZoomControlActive(true)}
+                onKeyUp={() => setZoomControlActive(false)}
+                onChange={(event) => void handleZoomChange(Number(event.currentTarget.value))}
+              />
+            ) : (
+              <span>当前设备不支持镜头变焦</span>
+            )}
+          </div>
+        ) : null}
+        {cameraReady && !photoScanning && zoomIndicator != null ? (
+          <div className="zoom-indicator" role="status" aria-live="polite">
+            x{zoomIndicator.toFixed(1)}
+          </div>
         ) : null}
         {toast ? (
           <div className="toast" role="status">
@@ -691,7 +763,7 @@ export default function App() {
           disabled={!cameraReady || photoScanning || Boolean(pending)}
           onClick={() => void handlePhotoScan()}
         >
-          {photoScanning ? '正在识别...' : '拍照 OCR 识别'}
+          {photoScanning ? '正在识别...' : 'OCR 拍照识别'}
         </button>
       </div>
       {photoScanning ? (
