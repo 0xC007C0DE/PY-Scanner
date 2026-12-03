@@ -7,6 +7,31 @@
   --border: #e5e7eb;
   --bg: #f3f4f6;
   --card: #ffffff;
+  --surface: #f9fafb;
+  --surface-active: #e5e7eb;
+  --input-focus: #ffffff;
+  --danger-border: #fca5a5;
+  --danger-bg: #fef2f2;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --primary: #2563eb;
+    --primary-dark: #3b82f6;
+    --danger: #f87171;
+    --text: #f3f4f6;
+    --muted: #9ca3af;
+    --border: #374151;
+    --bg: #111827;
+    --card: #1f2937;
+    --surface: #273244;
+    --surface-active: #374151;
+    --input-focus: #1f2937;
+    --danger-border: #7f1d1d;
+    --danger-bg: #451a1a;
+    color-scheme: dark;
+  }
 }
 
 * {
@@ -250,7 +275,7 @@ video {
 .digit-sep {
   font-size: 24px;
   font-weight: 700;
-  color: #9ca3af;
+  color: var(--muted);
   transform: translateY(10px);
   user-select: none;
 }
@@ -275,12 +300,12 @@ video {
   font-size: 20px;
   border: 1px solid var(--border);
   border-radius: 10px;
-  background: #f9fafb;
+  background: var(--surface);
   color: var(--text);
 }
 
 .step:active {
-  background: #e5e7eb;
+  background: var(--surface-active);
 }
 
 button {
@@ -289,7 +314,7 @@ button {
   font-weight: 600;
   border: 1px solid var(--border);
   border-radius: 10px;
-  background: #fff;
+  background: var(--card);
   color: var(--text);
   cursor: pointer;
 }
@@ -309,13 +334,13 @@ button:active {
 }
 
 .danger {
-  background: #fff;
+  background: var(--card);
   color: var(--danger);
-  border-color: #fca5a5;
+  border-color: var(--danger-border);
 }
 
 .danger:active {
-  background: #fef2f2;
+  background: var(--danger-bg);
 }
 
 .count {
@@ -470,7 +495,7 @@ button:active {
   position: relative;
   width: 100%;
   max-width: 420px;
-  background: #fff;
+  background: var(--card);
   border-radius: 16px;
   padding: 20px 18px 18px;
   max-height: 88vh;
@@ -489,7 +514,7 @@ button:active {
   line-height: 1;
   border: none;
   border-radius: 50%;
-  background: #f3f4f6;
+  background: var(--surface);
   color: var(--muted);
 }
 
@@ -527,7 +552,7 @@ dd {
   padding: 6px 10px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  background: #f9fafb;
+  background: var(--surface);
   color: var(--text);
   font: inherit;
   text-align: right;
@@ -536,7 +561,7 @@ dd {
 .coil-input:focus {
   outline: 2px solid var(--primary);
   outline-offset: -1px;
-  background: #fff;
+  background: var(--input-focus);
 }
 
 .weight-input {
@@ -545,7 +570,7 @@ dd {
   padding: 6px 10px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  background: #f9fafb;
+  background: var(--surface);
   color: var(--text);
   font: inherit;
   text-align: right;
@@ -554,7 +579,7 @@ dd {
 .weight-input:focus {
   outline: 2px solid var(--primary);
   outline-offset: -1px;
-  background: #fff;
+  background: var(--input-focus);
 }
 
 .weight-conversion {
@@ -572,14 +597,14 @@ dd {
   color: var(--primary-dark);
   border: 1px solid var(--border);
   border-radius: 10px;
-  background: #f9fafb;
+  background: var(--surface);
   padding: 6px 4px;
 }
 
 .digit-input:focus {
   outline: 2px solid var(--primary);
   outline-offset: -1px;
-  background: #fff;
+  background: var(--input-focus);
 }
 
 /* 隐藏 number 输入框的上下箭头 */
@@ -643,8 +668,16 @@ dd {
   max-height: 12vh;
   margin: 8px auto 0;
   object-fit: contain;
-  border: 1px solid rgba(113, 63, 18, 0.35);
+  border: 1px solid var(--border);
   border-radius: 6px;
+}
+
+@media (prefers-color-scheme: dark) {
+  .scan-alert {
+    background: #713f12;
+    color: #fef3c7;
+    border-bottom-color: #a16207;
+  }
 }
 
 .toast {
