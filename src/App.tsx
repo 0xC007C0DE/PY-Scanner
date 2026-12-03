@@ -304,6 +304,8 @@ export default function App() {
   }, [scanner, showBanner])
 
   async function handleZoomChange(value: number) {
+    if (lockedRef.current || !cameraReady) return
+
     setCameraZoom((current) => current ? { ...current, current: value } : current)
     setZoomIndicator(value)
     if (zoomIndicatorTimerRef.current != null) {
@@ -314,6 +316,8 @@ export default function App() {
       zoomIndicatorTimerRef.current = null
     }, 1200)
     const applied = await scanner.setZoom(value)
+    if (lockedRef.current || !cameraReady) return
+
     if (applied) {
       zoomPreferenceRef.current = value
       setCameraZoom(scanner.getZoomRange())

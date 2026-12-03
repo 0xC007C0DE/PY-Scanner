@@ -213,7 +213,7 @@ video {
 
 .zoom-indicator {
   position: absolute;
-  top: 10%;
+  top: 15%;
   left: 50%;
   z-index: 4;
   transform: translateX(-50%);
@@ -649,7 +649,7 @@ dd {
 
 .toast {
   position: absolute;
-  top: 20%;
+  top: 15%;
   left: 50%;
   transform: translate(-50%, -50%);
   z-index: 10;
