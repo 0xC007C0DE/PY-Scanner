@@ -420,6 +420,25 @@ button:active {
   color: #fff;
 }
 
+.records-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.records-heading h2 {
+  margin: 0;
+}
+
+.management-button {
+  flex: none;
+  min-height: 34px;
+  padding: 4px 12px;
+  font-size: 13px;
+}
+
 .list {
   list-style: none;
   margin: 0;
@@ -476,7 +495,12 @@ button:active {
 
 .clear-all {
   width: 100%;
-  margin-top: 4px;
+}
+
+.record-management-actions {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
 }
 
 .mask {

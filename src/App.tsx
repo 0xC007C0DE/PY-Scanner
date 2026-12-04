@@ -218,6 +218,7 @@ export default function App() {
   const [autoLocationEnabled, setAutoLocationEnabled] = useState(true)
   const [reverseLocationEnabled, setReverseLocationEnabled] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [managementOpen, setManagementOpen] = useState(false)
   const [pending, setPending] = useState<PendingScan | null>(null)
   const [cameraReady, setCameraReady] = useState(false)
   const [photoScanning, setPhotoScanning] = useState(false)
@@ -639,10 +640,10 @@ export default function App() {
 
   function handleClear() {
     if (!window.confirm('确认清空全部盘点记录？此操作不可恢复。')) return
-    if (!window.confirm('再次确认：真的要清空全部记录吗？')) return
     setRecords([])
     clearAllData()
     setLocation({ ...DEFAULT_LOCATION })
+    setManagementOpen(false)
   }
 
   async function handleTorch() {
@@ -781,8 +782,48 @@ export default function App() {
       </section>
 
       <p className="count">
-        已扫描数量：{records.length}件（数据存储：{formatStorageSize(recordsStorageSize)}）
+        已扫描数量：{records.length}件（已存储数据：{formatStorageSize(recordsStorageSize)}）
       </p>
+
+      <section className="card">
+        <div className="records-heading">
+          <h2>最近扫描记录</h2>
+          <button
+            type="button"
+            className="management-button"
+            aria-expanded={managementOpen}
+            aria-controls={managementOpen ? 'record-management-actions' : undefined}
+            onClick={() => setManagementOpen((open) => !open)}
+          >
+            {managementOpen ? '收起' : '管理'}
+          </button>
+        </div>
+        {preview.length === 0 ? (
+          <p className="empty">暂无记录</p>
+        ) : (
+          <ul className="list">
+            {preview.map((item) => (
+              <li key={`${item.coilNo}-${item.scannedAt}`}>
+                <div className="rec-main">
+                  <strong>{item.coilNo}</strong>
+                  <span className="rec-time">{item.scannedAt}</span>
+                </div>
+                <span className="rec-tons">
+                  {item.netWeightKg != null ? `${formatTons(item.netWeightKg / 1000)} 吨` : '-'}
+                </span>
+                <span className="rec-loc">{item.location}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {managementOpen ? (
+          <div className="record-management-actions" id="record-management-actions">
+            <button type="button" className="danger clear-all" onClick={handleClear}>
+              清空全部记录
+            </button>
+          </div>
+        ) : null}
+      </section>
 
       <div className="actions">
         <button type="button" className="primary" onClick={handleExport}>
@@ -832,28 +873,6 @@ export default function App() {
           </div>
         </section>
       ) : null}
-
-      <section className="card">
-        <h2>最近扫描记录</h2>
-        {preview.length === 0 ? (
-          <p className="empty">暂无记录</p>
-        ) : (
-          <ul className="list">
-            {preview.map((item) => (
-              <li key={`${item.coilNo}-${item.scannedAt}`}>
-                <div className="rec-main">
-                  <strong>{item.coilNo}</strong>
-                  <span className="rec-time">{item.scannedAt}</span>
-                </div>
-                <span className="rec-tons">
-                  {item.netWeightKg != null ? `${formatTons(item.netWeightKg / 1000)} 吨` : '-'}
-                </span>
-                <span className="rec-loc">{item.location}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
 
       {pending ? (
         <div className="mask">
@@ -947,9 +966,6 @@ export default function App() {
         </div>
       ) : null}
 
-      <button type="button" className="danger clear-all" onClick={handleClear}>
-        清空全部记录
-      </button>
     </div>
   )
 }
