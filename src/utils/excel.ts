@@ -1,6 +1,6 @@
 import { strToU8, zip } from 'fflate'
 import type { Zippable } from 'fflate'
-import type { ScanRecord } from '../types'
+import type { ImageBounds, ScanRecord } from '../types'
 
 const IMAGE_COLUMN = 5
 const IMAGE_MAX_WIDTH = 170
@@ -32,6 +32,54 @@ function getImageExtension(image: Blob): ImageExtension {
       return 'gif'
     default:
       throw new Error(`不支持导出图片格式：${image.type || '未知格式'}`)
+  }
+}
+
+async function addImageBoundsOverlay(image: Blob, bounds: ImageBounds): Promise<Blob> {
+  const bitmap = await createImageBitmap(image)
+  try {
+    const canvas = document.createElement('canvas')
+    canvas.width = bitmap.width
+    canvas.height = bitmap.height
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('无法创建图片标注 canvas context')
+
+    context.drawImage(bitmap, 0, 0)
+    const scaleX = bitmap.width / bounds.imageWidth
+    const scaleY = bitmap.height / bounds.imageHeight
+    const corners = bounds.corners?.length
+      ? bounds.corners
+      : [
+          { x: bounds.x, y: bounds.y },
+          { x: bounds.x + bounds.width, y: bounds.y },
+          { x: bounds.x + bounds.width, y: bounds.y + bounds.height },
+          { x: bounds.x, y: bounds.y + bounds.height },
+        ]
+    context.beginPath()
+    context.moveTo(corners[0].x * scaleX, corners[0].y * scaleY)
+    for (const corner of corners.slice(1)) {
+      context.lineTo(corner.x * scaleX, corner.y * scaleY)
+    }
+    context.closePath()
+    context.strokeStyle = '#2563eb'
+    context.lineWidth = 3
+    context.stroke()
+
+    return await new Promise<Blob>((resolve, reject) => {
+      try {
+        canvas.toBlob(
+          (blob) => blob
+            ? resolve(blob)
+            : reject(new Error('导出图片时无法编码蓝色定位框')),
+          'image/jpeg',
+          0.9,
+        )
+      } catch (error) {
+        reject(error)
+      }
+    })
+  } finally {
+    bitmap.close()
   }
 }
 
@@ -123,7 +171,10 @@ export async function exportRecords(records: ScanRecord[]): Promise<void> {
       .join('')
 
     if (item.image) {
-      const bitmap = await createImageBitmap(item.image)
+      const image = item.imageBounds
+        ? await addImageBoundsOverlay(item.image, item.imageBounds)
+        : item.image
+      const bitmap = await createImageBitmap(image)
       const scale = Math.min(
         1,
         IMAGE_MAX_WIDTH / bitmap.width,
@@ -134,11 +185,11 @@ export async function exportRecords(records: ScanRecord[]): Promise<void> {
       bitmap.close()
 
       const imageNumber = images.length + 1
-      const extension = getImageExtension(item.image)
+      const extension = getImageExtension(image)
       images.push({
         extension,
         filename: `image${imageNumber}.${extension}`,
-        data: new Uint8Array(await item.image.arrayBuffer()),
+        data: new Uint8Array(await image.arrayBuffer()),
         width,
         height,
         row: rowNumber,

@@ -1,4 +1,5 @@
 import { readBarcodes, type ReaderOptions, type ReadResult } from 'zxing-wasm/reader'
+import type { ImageBounds } from '../types'
 
 const AUTO_TORCH_ENABLE_BRIGHTNESS = 55
 const AUTO_TORCH_DISABLE_BRIGHTNESS = 230
@@ -10,6 +11,14 @@ export type ScanHit = {
   text: string
   format: string
   image: Blob | null
+  imageError: string | null
+  imageBounds: ImageBounds | null
+}
+
+type CropResult = {
+  image: Blob | null
+  error: string | null
+  imageBounds: ImageBounds | null
 }
 
 export type TorchMode = 'off' | 'on' | 'auto'
@@ -143,6 +152,8 @@ export function createScanner() {
   let scanCanvas: HTMLCanvasElement | null = null
   let enhancedCanvas: HTMLCanvasElement | null = null
   let nativeCanvas: HTMLCanvasElement | null = null
+  let rotationSourceCanvas: HTMLCanvasElement | null = null
+  let rotationCanvas: HTMLCanvasElement | null = null
   let cropCanvas: HTMLCanvasElement | null = null
   let focusTimer: number | null = null
   let lastNativeScanAt = 0
@@ -276,38 +287,183 @@ export function createScanner() {
     }
   }
 
+  function getBarcodeAngle(corners: Array<{ x: number; y: number }>): number {
+    const normalizeAngle = (angle: number) => {
+      if (angle > Math.PI / 2) return angle - Math.PI
+      if (angle < -Math.PI / 2) return angle + Math.PI
+      return angle
+    }
+
+    if (corners.length === 4) {
+      const horizontal = {
+        x: ((corners[1].x - corners[0].x) + (corners[2].x - corners[3].x)) / 2,
+        y: ((corners[1].y - corners[0].y) + (corners[2].y - corners[3].y)) / 2,
+      }
+      const vertical = {
+        x: ((corners[3].x - corners[0].x) + (corners[2].x - corners[1].x)) / 2,
+        y: ((corners[3].y - corners[0].y) + (corners[2].y - corners[1].y)) / 2,
+      }
+      const horizontalLength = Math.hypot(horizontal.x, horizontal.y)
+      const verticalLength = Math.hypot(vertical.x, vertical.y)
+      const longAxis = horizontalLength >= verticalLength ? horizontal : vertical
+      return normalizeAngle(Math.atan2(longAxis.y, longAxis.x))
+    }
+
+    let longestLength = 0
+    let angle = 0
+    for (let index = 0; index < corners.length; index += 1) {
+      const start = corners[index]
+      const end = corners[(index + 1) % corners.length]
+      const dx = end.x - start.x
+      const dy = end.y - start.y
+      const length = Math.hypot(dx, dy)
+      if (length > longestLength) {
+        longestLength = length
+        angle = Math.atan2(dy, dx)
+      }
+    }
+    return normalizeAngle(angle)
+  }
+
+  function expandShortSides(corners: Array<{ x: number; y: number }>) {
+    if (corners.length !== 4) return corners
+
+    const sideLengths = corners.map((corner, index) => {
+      const next = corners[(index + 1) % corners.length]
+      return Math.hypot(next.x - corner.x, next.y - corner.y)
+    })
+    const firstPairLength = (sideLengths[0] + sideLengths[2]) / 2
+    const secondPairLength = (sideLengths[1] + sideLengths[3]) / 2
+    const shortEdges = firstPairLength >= secondPairLength
+      ? [[1, 2], [3, 0]]
+      : [[0, 1], [2, 3]]
+    const shortSideLength = Math.min(firstPairLength, secondPairLength)
+    const padding = Math.max(10, shortSideLength * 0.3)
+    const signedArea = corners.reduce((area, corner, index) => {
+      const next = corners[(index + 1) % corners.length]
+      return area + corner.x * next.y - next.x * corner.y
+    }, 0)
+    const direction = signedArea >= 0 ? 1 : -1
+    const expanded = corners.map((corner) => ({ ...corner }))
+
+    for (const [startIndex, endIndex] of shortEdges) {
+      const start = corners[startIndex]
+      const end = corners[endIndex]
+      const dx = end.x - start.x
+      const dy = end.y - start.y
+      const length = Math.hypot(dx, dy)
+      if (length === 0) continue
+      const offsetX = direction * dy / length * padding
+      const offsetY = -direction * dx / length * padding
+      expanded[startIndex].x += offsetX
+      expanded[startIndex].y += offsetY
+      expanded[endIndex].x += offsetX
+      expanded[endIndex].y += offsetY
+    }
+
+    return expanded
+  }
+
   async function cropBarcodeImage(
     imageData: ImageData,
     bounds: { x: number; y: number; width: number; height: number } | null,
-  ): Promise<Blob | null> {
-    if (!bounds || bounds.width <= 0 || bounds.height <= 0) return null
+    detector: string,
+    corners: Array<{ x: number; y: number }> | null = null,
+  ): Promise<CropResult> {
+    const frame = `${imageData.width}x${imageData.height}`
+    const box = bounds
+      ? `box=${bounds.x},${bounds.y},${bounds.width},${bounds.height}`
+      : 'box=missing'
+    const failure = (reason: string): CropResult => ({
+      image: null,
+      error: `${detector}: ${reason}; frame=${frame}; ${box}`,
+      imageBounds: null,
+    })
+    if (!bounds) return failure('未返回定位框')
+    if (![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite)) {
+      return failure('定位框坐标包含非有限值')
+    }
+    if (bounds.width < 0 || bounds.height < 0 || (bounds.width === 0 && bounds.height === 0)) {
+      return failure('定位框宽高无效')
+    }
 
-    const wideBarcode = bounds.width >= bounds.height
-    const paddingX = Math.max(8, Math.round(bounds.width * (wideBarcode ? 0.3 : 0.9)))
-    const paddingY = Math.max(8, Math.round(bounds.height * (wideBarcode ? 0.9 : 0.3)))
-    let left = Math.max(0, Math.floor(bounds.x - paddingX))
-    let right = Math.min(imageData.width, Math.ceil(bounds.x + bounds.width + paddingX))
+    const sourceCorners = corners ?? [
+      { x: bounds.x, y: bounds.y },
+      { x: bounds.x + bounds.width, y: bounds.y },
+      { x: bounds.x + bounds.width, y: bounds.y + bounds.height },
+      { x: bounds.x, y: bounds.y + bounds.height },
+    ]
+    const angle = -getBarcodeAngle(sourceCorners)
+    const cos = Math.cos(angle)
+    const sin = Math.sin(angle)
+    const rotatedWidth = Math.ceil(
+      Math.abs(imageData.width * cos) + Math.abs(imageData.height * sin),
+    )
+    const rotatedHeight = Math.ceil(
+      Math.abs(imageData.width * sin) + Math.abs(imageData.height * cos),
+    )
+    const rotatedCorners = sourceCorners.map((point) => ({
+      x:
+        cos * (point.x - imageData.width / 2) -
+        sin * (point.y - imageData.height / 2) +
+        rotatedWidth / 2,
+      y:
+        sin * (point.x - imageData.width / 2) +
+        cos * (point.y - imageData.height / 2) +
+        rotatedHeight / 2,
+    }))
+    const rotatedBounds = getBounds(rotatedCorners)
+    if (!rotatedBounds) return failure('旋转后的定位框坐标无效')
+
+    const sourceCanvas = rotationSourceCanvas ??= document.createElement('canvas')
+    sourceCanvas.width = imageData.width
+    sourceCanvas.height = imageData.height
+    const sourceContext = sourceCanvas.getContext('2d')
+    if (!sourceContext) return failure('无法创建旋转源图 2D canvas context')
+    sourceContext.putImageData(imageData, 0, 0)
+
+    const rotatedCanvas = rotationCanvas ??= document.createElement('canvas')
+    rotatedCanvas.width = rotatedWidth
+    rotatedCanvas.height = rotatedHeight
+    const rotatedContext = rotatedCanvas.getContext('2d')
+    if (!rotatedContext) return failure('无法创建旋转图片 2D canvas context')
+    rotatedContext.setTransform(1, 0, 0, 1, 0, 0)
+    rotatedContext.fillStyle = '#000'
+    rotatedContext.fillRect(0, 0, rotatedWidth, rotatedHeight)
+    rotatedContext.translate(rotatedWidth / 2, rotatedHeight / 2)
+    rotatedContext.rotate(angle)
+    rotatedContext.drawImage(
+      sourceCanvas,
+      -imageData.width / 2,
+      -imageData.height / 2,
+    )
+
+    const wideBarcode = rotatedBounds.width >= rotatedBounds.height
+    const paddingX = Math.max(8, Math.round(rotatedBounds.width * (wideBarcode ? 0.3 : 0.9)))
+    const paddingY = Math.max(8, Math.round(rotatedBounds.height * (wideBarcode ? 0.9 : 0.3)))
+    let left = Math.max(0, Math.floor(rotatedBounds.x - paddingX))
+    let right = Math.min(rotatedWidth, Math.ceil(rotatedBounds.x + rotatedBounds.width + paddingX))
     let width = right - left
-    let top = Math.max(0, Math.floor(bounds.y - paddingY))
-    let bottom = Math.min(imageData.height, Math.ceil(bounds.y + bounds.height + paddingY))
+    let top = Math.max(0, Math.floor(rotatedBounds.y - paddingY))
+    let bottom = Math.min(rotatedHeight, Math.ceil(rotatedBounds.y + rotatedBounds.height + paddingY))
     let height = bottom - top
-    if (width <= 0 || height <= 0) return null
+    if (width <= 0 || height <= 0) return failure('定位框完全位于画面外')
 
     if (wideBarcode) {
-      const minHeight = Math.min(imageData.height, Math.ceil(width / MAX_CROP_ASPECT_RATIO))
+      const minHeight = Math.min(rotatedHeight, Math.ceil(width / MAX_CROP_ASPECT_RATIO))
       if (height < minHeight) {
         const centerY = (top + bottom) / 2
         top = Math.max(0, Math.floor(centerY - minHeight / 2))
-        bottom = Math.min(imageData.height, top + minHeight)
+        bottom = Math.min(rotatedHeight, top + minHeight)
         top = Math.max(0, bottom - minHeight)
         height = bottom - top
       }
     } else {
-      const minWidth = Math.min(imageData.width, Math.ceil(height / MAX_CROP_ASPECT_RATIO))
+      const minWidth = Math.min(rotatedWidth, Math.ceil(height / MAX_CROP_ASPECT_RATIO))
       if (width < minWidth) {
         const centerX = (left + right) / 2
         left = Math.max(0, Math.floor(centerX - minWidth / 2))
-        right = Math.min(imageData.width, left + minWidth)
+        right = Math.min(rotatedWidth, left + minWidth)
         left = Math.max(0, right - minWidth)
         width = right - left
       }
@@ -317,26 +473,58 @@ export function createScanner() {
     canvas.width = width
     canvas.height = height
     const context = canvas.getContext('2d')
-    if (!context) return null
-    context.putImageData(imageData, -left, -top)
-    return new Promise((resolve) => {
-      canvas.toBlob(resolve, 'image/jpeg', 0.9)
-    })
+    if (!context) return failure('无法创建裁剪用 2D canvas context')
+    const boxLeft = Math.max(0, rotatedBounds.x - left)
+    const boxTop = Math.max(0, rotatedBounds.y - top)
+    const boxRight = Math.min(width, rotatedBounds.x + rotatedBounds.width - left)
+    const boxBottom = Math.min(height, rotatedBounds.y + rotatedBounds.height - top)
+    const imageBounds: ImageBounds = {
+      x: boxLeft,
+      y: boxTop,
+      width: Math.max(0, boxRight - boxLeft),
+      height: Math.max(0, boxBottom - boxTop),
+      imageWidth: width,
+      imageHeight: height,
+      corners: expandShortSides(rotatedCorners).map((point) => ({
+        x: point.x - left,
+        y: point.y - top,
+      })),
+    }
+    try {
+      context.drawImage(rotatedCanvas, -left, -top)
+      const image = await new Promise<Blob | null>((resolve, reject) => {
+        try {
+          canvas.toBlob(resolve, 'image/jpeg', 0.9)
+        } catch (error) {
+          reject(error)
+        }
+      })
+      return image
+        ? { image, error: null, imageBounds }
+        : failure('JPEG 编码失败，canvas.toBlob 返回 null')
+    } catch (error) {
+      const detail = error instanceof Error ? `：${error.message}` : ''
+      return failure(`裁剪或编码异常${detail}`)
+    }
   }
 
   async function formatWasmHit(result: ReadResult, imageData: ImageData): Promise<ScanHit | null> {
     const text = result.text?.trim()
     if (!text) return null
-    const bounds = getBounds([
+    const corners = [
       result.position.topLeft,
       result.position.topRight,
-      result.position.bottomLeft,
       result.position.bottomRight,
-    ])
+      result.position.bottomLeft,
+    ]
+    const bounds = getBounds(corners)
+    const crop = await cropBarcodeImage(imageData, bounds, 'WASM', corners)
     return {
       text,
       format: result.format || 'Unknown',
-      image: await cropBarcodeImage(imageData, bounds),
+      image: crop.image,
+      imageError: crop.error,
+      imageBounds: crop.imageBounds,
     }
   }
 
@@ -369,18 +557,29 @@ export function createScanner() {
       const valid = detections.find((detection) => detection.rawValue?.trim())
       if (!valid) return null
 
-      const bounds = valid.boundingBox
+      const corners = valid.cornerPoints ?? []
+      const cornerBounds = getBounds(corners)
+      const boxBounds = valid.boundingBox
         ? {
             x: valid.boundingBox.x,
             y: valid.boundingBox.y,
             width: valid.boundingBox.width,
             height: valid.boundingBox.height,
           }
-        : getBounds(valid.cornerPoints ?? [])
+        : null
+      const bounds = cornerBounds ?? boxBounds
+      const crop = await cropBarcodeImage(
+        imageData,
+        bounds,
+        '原生 BarcodeDetector',
+        cornerBounds ? corners : null,
+      )
       return {
         text: valid.rawValue.trim(),
         format: valid.format,
-        image: await cropBarcodeImage(imageData, bounds),
+        image: crop.image,
+        imageError: crop.error,
+        imageBounds: crop.imageBounds,
       }
     } catch {
       return null

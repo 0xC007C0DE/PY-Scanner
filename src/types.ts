@@ -25,6 +25,16 @@ export type Location = {
   slot: number
 }
 
+export type ImageBounds = {
+  x: number
+  y: number
+  width: number
+  height: number
+  imageWidth: number
+  imageHeight: number
+  corners?: Array<{ x: number; y: number }>
+}
+
 export type ScanRecord = CoilFields & {
   id?: number
   row: number
@@ -32,6 +42,7 @@ export type ScanRecord = CoilFields & {
   slot: number
   location: string
   image: Blob | null
+  imageBounds?: ImageBounds | null
   collectionMethod: CollectionMethod
   barcodeType: BarcodeType
   rawContent: string

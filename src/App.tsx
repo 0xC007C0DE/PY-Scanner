@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
-import type { CoilFields, Location, ScanRecord } from './types'
+import type { CoilFields, ImageBounds, Location, ScanRecord } from './types'
 import { isValidCoilNumber, parseBarcode } from './utils/parser'
 import {
   createScanner,
@@ -36,6 +36,7 @@ type PendingScan = {
   netWeightInput: string
   location: Location
   image: Blob | null
+  imageBounds: ImageBounds | null
 }
 
 let audioCtx: AudioContext | null = null
@@ -232,6 +233,10 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [managementOpen, setManagementOpen] = useState(false)
   const [pending, setPending] = useState<PendingScan | null>(null)
+  const [selectedPhoto, setSelectedPhoto] = useState<{
+    record: ScanRecord
+    url: string
+  } | null>(null)
   const [cameraReady, setCameraReady] = useState(false)
   const [photoScanning, setPhotoScanning] = useState(false)
   const [exportSuccess, setExportSuccess] = useState(false)
@@ -400,7 +405,10 @@ export default function App() {
     }
 
     if (!hit.image) {
-      showBanner('条码已识别，但未能截取定位图片；本条记录将不包含图片')
+      showBanner(
+        `条码已识别，但未能截取定位图片；本条记录将不包含图片。调试信息：${hit.imageError ?? '未提供失败原因'}`,
+        60000,
+      )
     }
     lockedRef.current = true
     playBeep()
@@ -414,6 +422,7 @@ export default function App() {
       netWeightInput: parsed.fields.netWeightKg == null ? '' : String(parsed.fields.netWeightKg),
       location: { ...location },
       image: hit.image,
+      imageBounds: hit.imageBounds,
     })
   }, [location, scanner, showBanner])
 
@@ -423,11 +432,25 @@ export default function App() {
 
   // 弹窗打开时锁定背景页面滚动
   useEffect(() => {
-    document.body.style.overflow = pending ? 'hidden' : ''
+    document.body.style.overflow = pending || selectedPhoto ? 'hidden' : ''
     return () => {
       document.body.style.overflow = ''
     }
-  }, [pending])
+  }, [pending, selectedPhoto])
+
+  useEffect(() => {
+    if (!selectedPhoto) return
+    return () => URL.revokeObjectURL(selectedPhoto.url)
+  }, [selectedPhoto])
+
+  useEffect(() => {
+    if (!selectedPhoto) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSelectedPhoto(null)
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [selectedPhoto])
 
   useEffect(() => {
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -487,6 +510,15 @@ export default function App() {
       netWeightInput: '',
       location: { ...location },
       image,
+      imageBounds: null,
+    })
+  }
+
+  function handleViewPhoto(record: ScanRecord) {
+    if (!record.image) return
+    setSelectedPhoto({
+      record,
+      url: URL.createObjectURL(record.image),
     })
   }
 
@@ -597,6 +629,7 @@ export default function App() {
         netWeightInput: result.netWeightKg == null ? '' : String(result.netWeightKg),
         location: { ...location },
         image: ocrPhoto ?? null,
+        imageBounds: null,
       })
     } catch (error) {
       const message = error instanceof Error ? error.message : 'OCR 识别失败'
@@ -644,6 +677,7 @@ export default function App() {
       slot: pendingLocation.slot,
       location: formatLocation(pendingLocation),
       image: pending.image,
+      imageBounds: pending.imageBounds,
       collectionMethod: pending.collectionMethod,
       barcodeType: pending.barcodeType,
       rawContent: pending.rawContent || coilNo,
@@ -908,6 +942,14 @@ export default function App() {
                   {item.netWeightKg != null ? `${formatTons(item.netWeightKg / 1000)} 吨` : '-'}
                 </span>
                 <span className="rec-loc">{item.location}</span>
+                <button
+                  type="button"
+                  className="rec-photo-button"
+                  disabled={!item.image}
+                  onClick={() => handleViewPhoto(item)}
+                >
+                  {item.image ? '查看照片' : '无照片'}
+                </button>
               </li>
             ))}
           </ul>
@@ -920,6 +962,84 @@ export default function App() {
           </div>
         ) : null}
       </section>
+
+      {selectedPhoto ? (
+        <div className="mask" onClick={() => setSelectedPhoto(null)}>
+          <div
+            className="photo-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="photo-dialog-title"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <button
+              type="button"
+              className="dialog-close"
+              aria-label="关闭照片"
+              onClick={() => setSelectedPhoto(null)}
+            >
+              ×
+            </button>
+            <h2 id="photo-dialog-title">记录照片</h2>
+            <p className="photo-dialog-record">
+              {selectedPhoto.record.coilNo} · {selectedPhoto.record.scannedAt}
+            </p>
+            {selectedPhoto.record.imageBounds ? (
+              <svg
+                className="record-photo"
+                viewBox={`0 0 ${selectedPhoto.record.imageBounds.imageWidth} ${selectedPhoto.record.imageBounds.imageHeight}`}
+                role="img"
+                aria-label={`${selectedPhoto.record.coilNo} 的扫描照片及定位框`}
+              >
+                <image
+                  href={selectedPhoto.url}
+                  width={selectedPhoto.record.imageBounds.imageWidth}
+                  height={selectedPhoto.record.imageBounds.imageHeight}
+                />
+                {selectedPhoto.record.imageBounds.corners?.length ? (
+                  <polygon
+                    points={selectedPhoto.record.imageBounds.corners
+                      .map(({ x, y }) => `${x},${y}`)
+                      .join(' ')}
+                    stroke="var(--primary)"
+                    strokeWidth="3"
+                    fill="none"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                ) : selectedPhoto.record.imageBounds.width === 0 ||
+                  selectedPhoto.record.imageBounds.height === 0 ? (
+                  <line
+                    x1={selectedPhoto.record.imageBounds.x}
+                    y1={selectedPhoto.record.imageBounds.y}
+                    x2={selectedPhoto.record.imageBounds.x + selectedPhoto.record.imageBounds.width}
+                    y2={selectedPhoto.record.imageBounds.y + selectedPhoto.record.imageBounds.height}
+                    stroke="var(--primary)"
+                    strokeWidth="3"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                ) : (
+                  <rect
+                    x={selectedPhoto.record.imageBounds.x}
+                    y={selectedPhoto.record.imageBounds.y}
+                    width={selectedPhoto.record.imageBounds.width}
+                    height={selectedPhoto.record.imageBounds.height}
+                    fill="none"
+                    stroke="var(--primary)"
+                    strokeWidth="3"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                )}
+              </svg>
+            ) : (
+              <img
+                className="record-photo"
+                src={selectedPhoto.url}
+                alt={`${selectedPhoto.record.coilNo} 的扫描照片`}
+              />
+            )}
+          </div>
+        </div>
+      ) : null}
 
       <div className="actions">
         <button type="button" className="primary" onClick={handleExport}>

@@ -42,8 +42,7 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font-family:
-    -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font-family: monospace;
 }
 
 .page {
@@ -447,7 +446,7 @@ button:active {
 
 .list li {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 70px 72px;
+  grid-template-columns: minmax(0, 1fr) 70px 72px 68px;
   align-items: center;
   gap: 8px;
   padding: 10px 2px;
@@ -472,8 +471,7 @@ button:active {
 }
 
 .list .rec-time {
-  font-size: 10px;
-  white-space: normal;
+  font-size: 8px;
 }
 
 .list span {
@@ -491,6 +489,22 @@ button:active {
   overflow: hidden;
   text-align: right;
   text-overflow: ellipsis;
+}
+
+.rec-photo-button {
+  min-height: 34px;
+  padding: 3px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--primary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.rec-photo-button:disabled {
+  color: var(--muted);
+  cursor: not-allowed;
+  opacity: 0.65;
 }
 
 .clear-all {
@@ -525,6 +539,38 @@ button:active {
   max-height: 88vh;
   overflow: auto;
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.3);
+}
+
+.photo-dialog {
+  position: relative;
+  width: 100%;
+  max-width: 720px;
+  max-height: 90vh;
+  overflow: auto;
+  padding: 20px 18px 18px;
+  border-radius: 16px;
+  background: var(--card);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.3);
+}
+
+.photo-dialog h2 {
+  padding-right: 36px;
+}
+
+.photo-dialog-record {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.record-photo {
+  display: block;
+  width: 100%;
+  max-height: 72vh;
+  object-fit: contain;
+  border-radius: 8px;
+  background: var(--surface);
 }
 
 .dialog-close {
