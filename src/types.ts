@@ -1,4 +1,5 @@
 export type BarcodeType = '二维码' | '一维码'
+export type CollectionMethod = '条码扫描' | 'OCR识别' | '手动录入'
 
 export type CoilFields = {
   antiFakeCode: string
@@ -31,6 +32,7 @@ export type ScanRecord = CoilFields & {
   slot: number
   location: string
   image: Blob | null
+  collectionMethod: CollectionMethod
   barcodeType: BarcodeType
   rawContent: string
   scannedAt: string

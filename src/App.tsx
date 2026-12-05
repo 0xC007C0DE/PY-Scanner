@@ -12,6 +12,7 @@ import {
   COIL_OCR_CONFIDENCE_THRESHOLD,
   recognizeCoilNumber,
 } from './utils/ocr'
+import { exportRecords } from './utils/excel'
 import {
   clampLocationValue,
   clearAllData,
@@ -29,6 +30,7 @@ import {
 type PendingScan = {
   fields: CoilFields
   barcodeType: ScanRecord['barcodeType']
+  collectionMethod: ScanRecord['collectionMethod']
   rawContent: string
   autoFocusCoilNo: boolean
   netWeightInput: string
@@ -66,8 +68,15 @@ function todayText(): string {
   return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`
 }
 
-function formatStorageSize(bytes: number): string {
-  return `${(bytes / (1024)).toFixed(2)} KB`
+function formatStorageSize(bytes: number, decimals = 2) {
+  if (bytes === 0) return '0 B';
+
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const i = Math.floor(Math.log(bytes) / Math.log(1024));
+
+  const value = bytes / Math.pow(1024, i);
+
+  return `${value.toFixed(decimals)} ${units[i]}`;
 }
 
 function LocationDigit({
@@ -225,6 +234,7 @@ export default function App() {
   const [pending, setPending] = useState<PendingScan | null>(null)
   const [cameraReady, setCameraReady] = useState(false)
   const [photoScanning, setPhotoScanning] = useState(false)
+  const [exportSuccess, setExportSuccess] = useState(false)
   const [toast, setToast] = useState('')
   const [banner, setBanner] = useState('')
   const [bannerImageUrl, setBannerImageUrl] = useState<string | null>(null)
@@ -234,6 +244,7 @@ export default function App() {
   const [zoomControlActive, setZoomControlActive] = useState(false)
   const zoomPreferenceRef = useRef<number | null>(null)
   const toastTimerRef = useRef<number | null>(null)
+  const exportSuccessTimerRef = useRef<number | null>(null)
   const bannerTimerRef = useRef<number | null>(null)
   const zoomIndicatorTimerRef = useRef<number | null>(null)
   const bannerImageUrlRef = useRef<string | null>(null)
@@ -397,6 +408,7 @@ export default function App() {
     setPending({
       fields: parsed.fields,
       barcodeType,
+      collectionMethod: '条码扫描',
       rawContent: hit.text,
       autoFocusCoilNo: false,
       netWeightInput: parsed.fields.netWeightKg == null ? '' : String(parsed.fields.netWeightKg),
@@ -430,6 +442,9 @@ export default function App() {
     if (bannerImageUrlRef.current) {
       URL.revokeObjectURL(bannerImageUrlRef.current)
       bannerImageUrlRef.current = null
+    }
+    if (exportSuccessTimerRef.current != null) {
+      window.clearTimeout(exportSuccessTimerRef.current)
     }
   }, [])
 
@@ -466,6 +481,7 @@ export default function App() {
     setPending({
       fields: parseBarcode('').fields,
       barcodeType: '一维码',
+      collectionMethod: '手动录入',
       rawContent: '',
       autoFocusCoilNo: true,
       netWeightInput: '',
@@ -575,6 +591,7 @@ export default function App() {
       setPending({
         fields: parsed.fields,
         barcodeType: '一维码',
+        collectionMethod: 'OCR识别',
         rawContent: result.text.trim(),
         autoFocusCoilNo: false,
         netWeightInput: result.netWeightKg == null ? '' : String(result.netWeightKg),
@@ -627,6 +644,7 @@ export default function App() {
       slot: pendingLocation.slot,
       location: formatLocation(pendingLocation),
       image: pending.image,
+      collectionMethod: pending.collectionMethod,
       barcodeType: pending.barcodeType,
       rawContent: pending.rawContent || coilNo,
       scannedAt: new Date().toLocaleString('zh-CN', { hour12: false }),
@@ -712,13 +730,25 @@ export default function App() {
   }
 
   async function handleExport() {
+    if (exportSuccessTimerRef.current != null) {
+      window.clearTimeout(exportSuccessTimerRef.current)
+      exportSuccessTimerRef.current = null
+    }
+    setExportSuccess(false)
     if (records.length === 0) {
       window.alert('暂无记录可导出')
       return
     }
     try {
-      const { exportRecords } = await import('./utils/excel')
       await exportRecords(records)
+      if (exportSuccessTimerRef.current != null) {
+        window.clearTimeout(exportSuccessTimerRef.current)
+      }
+      setExportSuccess(true)
+      exportSuccessTimerRef.current = window.setTimeout(() => {
+        setExportSuccess(false)
+        exportSuccessTimerRef.current = null
+      }, 5000)
     } catch (error) {
       const message = error instanceof Error ? error.message : '未知错误'
       showBanner(`Excel导出失败：${message}`)
@@ -848,7 +878,7 @@ export default function App() {
       </section>
 
       <p className="count">
-        已扫描数量：{records.length}件（已存储数据：{formatStorageSize(recordsStorageSize)}）
+        已扫描数量：{records.length}件{records.length ? '（已存储数据：' + formatStorageSize(recordsStorageSize) + '）' : ''}
       </p>
 
       <section className="card">
@@ -893,7 +923,7 @@ export default function App() {
 
       <div className="actions">
         <button type="button" className="primary" onClick={handleExport}>
-          导出 Excel
+          {exportSuccess ? '导出成功，请查看下载列表' : '导出 Excel'}
         </button>
       </div>
       <div className="settings-actions">

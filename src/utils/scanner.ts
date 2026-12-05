@@ -4,6 +4,7 @@ const AUTO_TORCH_ENABLE_BRIGHTNESS = 55
 const AUTO_TORCH_DISABLE_BRIGHTNESS = 230
 const AUTO_TORCH_MIN_SWITCH_INTERVAL_MS = 5000
 const SCAN_INTERVAL_MS = 250
+const MAX_CROP_ASPECT_RATIO = 3.2
 
 export type ScanHit = {
   text: string
@@ -281,15 +282,36 @@ export function createScanner() {
   ): Promise<Blob | null> {
     if (!bounds || bounds.width <= 0 || bounds.height <= 0) return null
 
-    const paddingX = Math.max(8, Math.round(bounds.width * 0.3))
-    const paddingY = Math.max(8, Math.round(bounds.height * 0.9))
-    const left = Math.max(0, Math.floor(bounds.x - paddingX))
-    const top = Math.max(0, Math.floor(bounds.y - paddingY))
-    const right = Math.min(imageData.width, Math.ceil(bounds.x + bounds.width + paddingX))
-    const bottom = Math.min(imageData.height, Math.ceil(bounds.y + bounds.height + paddingY))
-    const width = right - left
-    const height = bottom - top
+    const wideBarcode = bounds.width >= bounds.height
+    const paddingX = Math.max(8, Math.round(bounds.width * (wideBarcode ? 0.3 : 0.9)))
+    const paddingY = Math.max(8, Math.round(bounds.height * (wideBarcode ? 0.9 : 0.3)))
+    let left = Math.max(0, Math.floor(bounds.x - paddingX))
+    let right = Math.min(imageData.width, Math.ceil(bounds.x + bounds.width + paddingX))
+    let width = right - left
+    let top = Math.max(0, Math.floor(bounds.y - paddingY))
+    let bottom = Math.min(imageData.height, Math.ceil(bounds.y + bounds.height + paddingY))
+    let height = bottom - top
     if (width <= 0 || height <= 0) return null
+
+    if (wideBarcode) {
+      const minHeight = Math.min(imageData.height, Math.ceil(width / MAX_CROP_ASPECT_RATIO))
+      if (height < minHeight) {
+        const centerY = (top + bottom) / 2
+        top = Math.max(0, Math.floor(centerY - minHeight / 2))
+        bottom = Math.min(imageData.height, top + minHeight)
+        top = Math.max(0, bottom - minHeight)
+        height = bottom - top
+      }
+    } else {
+      const minWidth = Math.min(imageData.width, Math.ceil(height / MAX_CROP_ASPECT_RATIO))
+      if (width < minWidth) {
+        const centerX = (left + right) / 2
+        left = Math.max(0, Math.floor(centerX - minWidth / 2))
+        right = Math.min(imageData.width, left + minWidth)
+        left = Math.max(0, right - minWidth)
+        width = right - left
+      }
+    }
 
     const canvas = cropCanvas ??= document.createElement('canvas')
     canvas.width = width
