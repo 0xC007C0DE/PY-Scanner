@@ -8,6 +8,7 @@ const SCAN_INTERVAL_MS = 250
 export type ScanHit = {
   text: string
   format: string
+  image: Blob | null
 }
 
 export type TorchMode = 'off' | 'on' | 'auto'
@@ -15,9 +16,11 @@ export type TorchMode = 'off' | 'on' | 'auto'
 type ScanHandler = (hit: ScanHit) => void
 
 type NativeBarcodeDetector = {
-  detect(source: HTMLVideoElement): Promise<Array<{
+  detect(source: HTMLCanvasElement): Promise<Array<{
     rawValue: string
     format: string
+    boundingBox?: Pick<DOMRectReadOnly, 'x' | 'y' | 'width' | 'height'>
+    cornerPoints?: Array<{ x: number; y: number }>
   }>>
 }
 
@@ -138,6 +141,8 @@ export function createScanner() {
   let wasmScanning = false
   let scanCanvas: HTMLCanvasElement | null = null
   let enhancedCanvas: HTMLCanvasElement | null = null
+  let nativeCanvas: HTMLCanvasElement | null = null
+  let cropCanvas: HTMLCanvasElement | null = null
   let focusTimer: number | null = null
   let lastNativeScanAt = 0
   let nativeDetector: NativeBarcodeDetector | null = null
@@ -206,7 +211,6 @@ export function createScanner() {
 
   function getScanImageData(
     video: HTMLVideoElement,
-    mode: 'original' | 'enhanced',
   ): ImageData | null {
     if (!video.videoWidth || !video.videoHeight) return null
 
@@ -214,9 +218,7 @@ export function createScanner() {
     const scale = Math.min(1, maxWidth / video.videoWidth)
     const width = Math.max(1, Math.round(video.videoWidth * scale))
     const height = Math.max(1, Math.round(video.videoHeight * scale))
-    const canvas = mode === 'original'
-      ? (scanCanvas ??= document.createElement('canvas'))
-      : (enhancedCanvas ??= document.createElement('canvas'))
+    const canvas = scanCanvas ??= document.createElement('canvas')
 
     if (canvas.width !== width || canvas.height !== height) {
       canvas.width = width
@@ -229,10 +231,24 @@ export function createScanner() {
     if (!context) return null
 
     context.drawImage(video, 0, 0, width, height)
-    const imageData = context.getImageData(0, 0, width, height)
-    if (mode === 'original') return imageData
+    return context.getImageData(0, 0, width, height)
+  }
 
-    const pixels = imageData.data
+  function getEnhancedScanImageData(imageData: ImageData): ImageData | null {
+    const canvas = enhancedCanvas ??= document.createElement('canvas')
+    if (canvas.width !== imageData.width || canvas.height !== imageData.height) {
+      canvas.width = imageData.width
+      canvas.height = imageData.height
+    }
+
+    const context = canvas.getContext('2d', {
+      willReadFrequently: true,
+    })
+    if (!context) return null
+
+    context.putImageData(imageData, 0, 0)
+    const enhancedImageData = context.getImageData(0, 0, imageData.width, imageData.height)
+    const pixels = enhancedImageData.data
     for (let i = 0; i < pixels.length; i += 4) {
       const luminance = 0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2]
       const contrast = Math.max(0, Math.min(255, (luminance - 128) * 1.32 + 128))
@@ -240,21 +256,70 @@ export function createScanner() {
       pixels[i + 1] = contrast
       pixels[i + 2] = contrast
     }
-    context.putImageData(imageData, 0, 0)
-    return imageData
+    context.putImageData(enhancedImageData, 0, 0)
+    return enhancedImageData
   }
 
-  function formatWasmHit(result: ReadResult): ScanHit | null {
+  function getBounds(points: Array<{ x: number; y: number }>) {
+    if (points.length === 0 || points.some((point) => !Number.isFinite(point.x) || !Number.isFinite(point.y))) {
+      return null
+    }
+
+    const xs = points.map((point) => point.x)
+    const ys = points.map((point) => point.y)
+    return {
+      x: Math.min(...xs),
+      y: Math.min(...ys),
+      width: Math.max(...xs) - Math.min(...xs),
+      height: Math.max(...ys) - Math.min(...ys),
+    }
+  }
+
+  async function cropBarcodeImage(
+    imageData: ImageData,
+    bounds: { x: number; y: number; width: number; height: number } | null,
+  ): Promise<Blob | null> {
+    if (!bounds || bounds.width <= 0 || bounds.height <= 0) return null
+
+    const paddingX = Math.max(8, Math.round(bounds.width * 0.3))
+    const paddingY = Math.max(8, Math.round(bounds.height * 0.9))
+    const left = Math.max(0, Math.floor(bounds.x - paddingX))
+    const top = Math.max(0, Math.floor(bounds.y - paddingY))
+    const right = Math.min(imageData.width, Math.ceil(bounds.x + bounds.width + paddingX))
+    const bottom = Math.min(imageData.height, Math.ceil(bounds.y + bounds.height + paddingY))
+    const width = right - left
+    const height = bottom - top
+    if (width <= 0 || height <= 0) return null
+
+    const canvas = cropCanvas ??= document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const context = canvas.getContext('2d')
+    if (!context) return null
+    context.putImageData(imageData, -left, -top)
+    return new Promise((resolve) => {
+      canvas.toBlob(resolve, 'image/jpeg', 0.9)
+    })
+  }
+
+  async function formatWasmHit(result: ReadResult, imageData: ImageData): Promise<ScanHit | null> {
     const text = result.text?.trim()
     if (!text) return null
+    const bounds = getBounds([
+      result.position.topLeft,
+      result.position.topRight,
+      result.position.bottomLeft,
+      result.position.bottomRight,
+    ])
     return {
       text,
       format: result.format || 'Unknown',
+      image: await cropBarcodeImage(imageData, bounds),
     }
   }
 
   async function scanWithNativeDetector(
-    video: HTMLVideoElement,
+    imageData: ImageData,
   ): Promise<ScanHit | null> {
     if (!window.BarcodeDetector) return null
 
@@ -272,13 +337,28 @@ export function createScanner() {
           'upc_e',
         ],
       })
-      const detections = await nativeDetector.detect(video)
+      const canvas = nativeCanvas ??= document.createElement('canvas')
+      canvas.width = imageData.width
+      canvas.height = imageData.height
+      const context = canvas.getContext('2d')
+      if (!context) return null
+      context.putImageData(imageData, 0, 0)
+      const detections = await nativeDetector.detect(canvas)
       const valid = detections.find((detection) => detection.rawValue?.trim())
       if (!valid) return null
 
+      const bounds = valid.boundingBox
+        ? {
+            x: valid.boundingBox.x,
+            y: valid.boundingBox.y,
+            width: valid.boundingBox.width,
+            height: valid.boundingBox.height,
+          }
+        : getBounds(valid.cornerPoints ?? [])
       return {
         text: valid.rawValue.trim(),
         format: valid.format,
+        image: await cropBarcodeImage(imageData, bounds),
       }
     } catch {
       return null
@@ -328,7 +408,7 @@ export function createScanner() {
     if (!running || wasmScanning || document.visibilityState !== 'visible') return
     wasmScanning = true
     try {
-      const original = getScanImageData(video, 'original')
+      const original = getScanImageData(video)
       if (!original) return
       await updateAutomaticTorch(original)
 
@@ -351,7 +431,7 @@ export function createScanner() {
 
       let results = await readBarcodes(original, commonOptions)
       if (results.length === 0) {
-        const enhanced = getScanImageData(video, 'enhanced')
+        const enhanced = getEnhancedScanImageData(original)
         if (enhanced) {
           results = await readBarcodes(enhanced, {
             ...commonOptions,
@@ -363,7 +443,7 @@ export function createScanner() {
       const nativeNow = Date.now()
       if (results.length === 0 && nativeNow - lastNativeScanAt >= 2000) {
         lastNativeScanAt = nativeNow
-        const nativeHit = await scanWithNativeDetector(video)
+        const nativeHit = await scanWithNativeDetector(original)
         if (nativeHit) {
           onHit(nativeHit)
           return
@@ -371,7 +451,7 @@ export function createScanner() {
       }
 
       if (!running || results.length === 0) return
-      const hit = formatWasmHit(results[0])
+      const hit = await formatWasmHit(results[0], original)
       if (hit) {
         onHit(hit)
       }

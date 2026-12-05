@@ -1,7 +1,11 @@
 import type { Location, ScanRecord } from '../types'
 
-const RECORDS_KEY = 'coil-inventory-records'
 const LOCATION_KEY = 'coil-inventory-last-location'
+const DATABASE_NAME = 'coil-inventory'
+const DATABASE_VERSION = 1
+const RECORDS_STORE = 'records'
+
+let databasePromise: Promise<IDBDatabase> | null = null
 
 export const DEFAULT_LOCATION: Location = { row: 1, layer: 1, slot: 1 }
 export const LOCATION_LIMITS = {
@@ -68,26 +72,110 @@ export function getNextAutomaticLocation(location: Location, reverse = false): L
 }
 
 export function getRecordsStorageSize(records: ScanRecord[]): number {
-  return new TextEncoder().encode(JSON.stringify(records)).byteLength
+  const metadata = records.map((record) => {
+    const { image: _image, ...savedRecord } = record
+    return savedRecord
+  })
+  const metadataSize = new TextEncoder().encode(JSON.stringify(metadata)).byteLength
+  return metadataSize + records.reduce((size, record) => size + (record.image?.size ?? 0), 0)
 }
 
-export function loadRecords(): ScanRecord[] {
-  try {
-    const raw = localStorage.getItem(RECORDS_KEY)
-    if (!raw) return []
-    const parsed = JSON.parse(raw) as ScanRecord[]
-    return Array.isArray(parsed) ? parsed : []
-  } catch {
-    return []
+function openRecordsDatabase(): Promise<IDBDatabase> {
+  if (typeof indexedDB === 'undefined') {
+    return Promise.reject(new Error('当前浏览器不支持 IndexedDB'))
   }
+
+  if (databasePromise) return databasePromise
+
+  databasePromise = new Promise((resolve, reject) => {
+    const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION)
+    request.onupgradeneeded = () => {
+      const database = request.result
+      if (!database.objectStoreNames.contains(RECORDS_STORE)) {
+        const store = database.createObjectStore(RECORDS_STORE, {
+          keyPath: 'id',
+          autoIncrement: true,
+        })
+        store.createIndex('coilNo', 'coilNo', { unique: false })
+      }
+    }
+    request.onsuccess = () => {
+      const database = request.result
+      database.onversionchange = () => {
+        database.close()
+        databasePromise = null
+      }
+      resolve(database)
+    }
+    request.onerror = () => {
+      databasePromise = null
+      reject(request.error ?? new Error('无法打开扫描记录数据库'))
+    }
+  })
+
+  return databasePromise
 }
 
-export function saveRecords(records: ScanRecord[]): void {
-  try {
-    localStorage.setItem(RECORDS_KEY, JSON.stringify(records))
-  } catch {
-    // 存储空间不足等异常时静默失败，避免中断扫码流程
-  }
+export async function loadRecords(): Promise<ScanRecord[]> {
+  const database = await openRecordsDatabase()
+
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction(RECORDS_STORE, 'readonly')
+    const store = transaction.objectStore(RECORDS_STORE)
+    let records: ScanRecord[] = []
+
+    transaction.oncomplete = () => {
+      resolve(records)
+    }
+    transaction.onerror = () => {
+      reject(transaction.error ?? new Error('读取扫描记录失败'))
+    }
+    transaction.onabort = () => {
+      reject(transaction.error ?? new Error('读取扫描记录失败'))
+    }
+
+    const recordsRequest = store.getAll()
+    recordsRequest.onsuccess = () => {
+      records = recordsRequest.result as ScanRecord[]
+    }
+  })
+}
+
+export async function saveRecord(record: ScanRecord): Promise<ScanRecord> {
+  const database = await openRecordsDatabase()
+
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction(RECORDS_STORE, 'readwrite')
+    const store = transaction.objectStore(RECORDS_STORE)
+    let savedRecord: ScanRecord | null = null
+
+    transaction.oncomplete = () => {
+      if (!savedRecord) {
+        reject(new Error('扫描记录未能保存'))
+        return
+      }
+      resolve(savedRecord)
+    }
+    transaction.onerror = () => {
+      reject(transaction.error ?? new Error('保存扫描记录失败'))
+    }
+    transaction.onabort = () => {
+      reject(transaction.error ?? new Error('保存扫描记录失败'))
+    }
+
+    const existingRequest = store.index('coilNo').getAllKeys(record.coilNo)
+    existingRequest.onsuccess = () => {
+      for (const key of existingRequest.result) {
+        store.delete(key)
+      }
+      const recordToStore = { ...record }
+      delete recordToStore.id
+      const addRequest = store.add(recordToStore)
+      addRequest.onsuccess = () => {
+        savedRecord = { ...record, id: Number(addRequest.result) }
+      }
+    }
+  })
 }
 
 export function loadLastLocation(): Location {
@@ -109,7 +197,22 @@ export function saveLastLocation(location: Location): void {
   localStorage.setItem(LOCATION_KEY, JSON.stringify(location))
 }
 
-export function clearAllData(): void {
-  localStorage.removeItem(RECORDS_KEY)
-  localStorage.removeItem(LOCATION_KEY)
+export async function clearAllData(): Promise<void> {
+  const database = await openRecordsDatabase()
+  await new Promise<void>((resolve, reject) => {
+    const transaction = database.transaction(RECORDS_STORE, 'readwrite')
+    transaction.objectStore(RECORDS_STORE).clear()
+    transaction.oncomplete = () => resolve()
+    transaction.onerror = () => {
+      reject(transaction.error ?? new Error('清空扫描记录失败'))
+    }
+    transaction.onabort = () => {
+      reject(transaction.error ?? new Error('清空扫描记录失败'))
+    }
+  })
+  try {
+    localStorage.removeItem(LOCATION_KEY)
+  } catch (error) {
+    throw error instanceof Error ? error : new Error('清理本地库位数据失败')
+  }
 }

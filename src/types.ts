@@ -25,10 +25,12 @@ export type Location = {
 }
 
 export type ScanRecord = CoilFields & {
+  id?: number
   row: number
   layer: number
   slot: number
   location: string
+  image: Blob | null
   barcodeType: BarcodeType
   rawContent: string
   scannedAt: string

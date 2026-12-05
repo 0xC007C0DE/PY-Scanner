@@ -23,7 +23,7 @@ import {
   loadLastLocation,
   loadRecords,
   saveLastLocation,
-  saveRecords,
+  saveRecord,
 } from './utils/storage'
 
 type PendingScan = {
@@ -33,6 +33,7 @@ type PendingScan = {
   autoFocusCoilNo: boolean
   netWeightInput: string
   location: Location
+  image: Blob | null
 }
 
 let audioCtx: AudioContext | null = null
@@ -213,7 +214,9 @@ export default function App() {
   const lastIgnoredRef = useRef({ text: '', time: 0 })
   const handleHitRef = useRef<(hit: ScanHit) => void>(() => {})
 
-  const [records, setRecords] = useState<ScanRecord[]>(() => loadRecords())
+  const [records, setRecords] = useState<ScanRecord[]>([])
+  const [recordsLoaded, setRecordsLoaded] = useState(false)
+  const [recordsLoadError, setRecordsLoadError] = useState(false)
   const [location, setLocation] = useState<Location>(() => loadLastLocation())
   const [autoLocationEnabled, setAutoLocationEnabled] = useState(true)
   const [reverseLocationEnabled, setReverseLocationEnabled] = useState(false)
@@ -259,6 +262,25 @@ export default function App() {
     bannerTimerRef.current = window.setTimeout(dismissBanner, duration)
   }, [dismissBanner])
 
+  useEffect(() => {
+    let active = true
+    void loadRecords()
+      .then((loadedRecords) => {
+        if (!active) return
+        setRecords(loadedRecords)
+        setRecordsLoaded(true)
+      })
+      .catch((error: unknown) => {
+        if (!active) return
+        setRecordsLoadError(true)
+        const message = error instanceof Error ? error.message : '未知错误'
+        showBanner(`扫描记录加载失败：${message}`)
+      })
+    return () => {
+      active = false
+    }
+  }, [showBanner])
+
   const updateLocation = (part: keyof Location, direction: 1 | -1) => {
     setLocation((prev) => ({
       ...prev,
@@ -284,6 +306,7 @@ export default function App() {
   }
 
   const startScan = useCallback(async () => {
+    if (!recordsLoaded) return
     const video = videoRef.current
     if (!video) return
     try {
@@ -302,7 +325,19 @@ export default function App() {
       setCameraZoom(null)
       showBanner(`摄像头不可用：${text}`)
     }
-  }, [scanner, showBanner])
+  }, [recordsLoaded, scanner, showBanner])
+
+  async function retryLoadRecords() {
+    try {
+      const loadedRecords = await loadRecords()
+      setRecords(loadedRecords)
+      setRecordsLoaded(true)
+      setRecordsLoadError(false)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '未知错误'
+      showBanner(`扫描记录加载失败：${message}`)
+    }
+  }
 
   async function handleZoomChange(value: number) {
     if (lockedRef.current || !cameraReady) return
@@ -353,6 +388,9 @@ export default function App() {
       return
     }
 
+    if (!hit.image) {
+      showBanner('条码已识别，但未能截取定位图片；本条记录将不包含图片')
+    }
     lockedRef.current = true
     playBeep()
     void scanner.stop()
@@ -363,6 +401,7 @@ export default function App() {
       autoFocusCoilNo: false,
       netWeightInput: parsed.fields.netWeightKg == null ? '' : String(parsed.fields.netWeightKg),
       location: { ...location },
+      image: hit.image,
     })
   }, [location, scanner, showBanner])
 
@@ -395,6 +434,7 @@ export default function App() {
   }, [])
 
   useEffect(() => {
+    if (!recordsLoaded) return
     lockedRef.current = false
     const startupTimer = window.setTimeout(() => {
       void startScan()
@@ -412,14 +452,15 @@ export default function App() {
         window.clearTimeout(zoomIndicatorTimerRef.current)
       }
     }
-  }, [startScan, scanner])
+  }, [recordsLoaded, startScan, scanner])
 
   function resumeScan() {
     lockedRef.current = false
     void startScan()
   }
 
-  function handleManualEntry() {
+  function handleManualEntry(image: Blob | null = null) {
+    if (!recordsLoaded) return
     lockedRef.current = true
     void scanner.stop()
     setPending({
@@ -429,6 +470,7 @@ export default function App() {
       autoFocusCoilNo: true,
       netWeightInput: '',
       location: { ...location },
+      image,
     })
   }
 
@@ -523,7 +565,7 @@ export default function App() {
           60000,
           ocrPhoto,
         )
-        handleManualEntry()
+        handleManualEntry(ocrPhoto ?? null)
         return
       }
 
@@ -537,17 +579,18 @@ export default function App() {
         autoFocusCoilNo: false,
         netWeightInput: result.netWeightKg == null ? '' : String(result.netWeightKg),
         location: { ...location },
+        image: ocrPhoto ?? null,
       })
     } catch (error) {
       const message = error instanceof Error ? error.message : 'OCR 识别失败'
       showBanner(`OCR 识别失败：${message}。已打开手动录入。`, 60000, ocrPhoto)
-      handleManualEntry()
+      handleManualEntry(ocrPhoto ?? null)
     } finally {
       setPhotoScanning(false)
     }
   }
 
-  function handleConfirm() {
+  async function handleConfirm() {
     if (!pending) return
     dismissBanner()
     const pendingLocation = pending.location
@@ -583,6 +626,7 @@ export default function App() {
       layer: pendingLocation.layer,
       slot: pendingLocation.slot,
       location: formatLocation(pendingLocation),
+      image: pending.image,
       barcodeType: pending.barcodeType,
       rawContent: pending.rawContent || coilNo,
       scannedAt: new Date().toLocaleString('zh-CN', { hour12: false }),
@@ -611,12 +655,16 @@ export default function App() {
       }
     }
     // 移除同钢卷号的旧记录，再将本次记录追加到末尾
-    const nextRecords = [
-      ...records.filter((item) => item.coilNo !== next.coilNo),
-      next,
-    ]
+    let savedRecord: ScanRecord
+    try {
+      savedRecord = await saveRecord(next)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '未知错误'
+      showBanner(`扫描记录保存失败：${message}`)
+      return
+    }
+    const nextRecords = [...records.filter((item) => item.coilNo !== next.coilNo), savedRecord]
     setRecords(nextRecords)
-    saveRecords(nextRecords)
     const followingLocation = autoLocationEnabled
       ? getNextAutomaticLocation(pendingLocation, reverseLocationEnabled)
       : pendingLocation
@@ -638,10 +686,16 @@ export default function App() {
     resumeScan()
   }
 
-  function handleClear() {
+  async function handleClear() {
     if (!window.confirm('确认清空全部盘点记录？此操作不可恢复。')) return
+    try {
+      await clearAllData()
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '未知错误'
+      showBanner(`清空扫描记录失败：${message}`)
+      return
+    }
     setRecords([])
-    clearAllData()
     setLocation({ ...DEFAULT_LOCATION })
     setManagementOpen(false)
   }
@@ -664,7 +718,7 @@ export default function App() {
     }
     try {
       const { exportRecords } = await import('./utils/excel')
-      exportRecords(records)
+      await exportRecords(records)
     } catch (error) {
       const message = error instanceof Error ? error.message : '未知错误'
       showBanner(`Excel导出失败：${message}`)
@@ -696,8 +750,20 @@ export default function App() {
         <h1>{todayText()}仓库盘点采集</h1>
       </header>
       {!cameraReady ? (
-        <button type="button" className="primary camera-btn" onClick={() => void startScan()}>
-          点击开启摄像头
+        <button
+          type="button"
+          className="primary camera-btn"
+          disabled={!recordsLoaded && !recordsLoadError}
+          onClick={() => {
+            if (recordsLoadError) void retryLoadRecords()
+            else void startScan()
+          }}
+        >
+          {recordsLoadError
+            ? '重试加载扫描记录'
+            : recordsLoaded
+              ? '点击开启摄像头'
+              : '正在加载扫描记录...'}
         </button>
       ) : null}
 
@@ -757,8 +823,8 @@ export default function App() {
           className="add-btn"
           aria-label="手动添加钢卷号"
           title="手动添加钢卷号"
-          disabled={photoScanning || Boolean(pending)}
-          onClick={handleManualEntry}
+          disabled={!recordsLoaded || photoScanning || Boolean(pending)}
+          onClick={() => handleManualEntry()}
         >
           +
         </button>
