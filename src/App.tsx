@@ -43,7 +43,7 @@ let audioCtx: AudioContext | null = null
 const OCR_CAPTURE_SCALE_X = 0.8
 const OCR_CAPTURE_SCALE_Y = 0.4
 
-function playBeep() {
+function playBeep(frequency = 3333, volume = 3.333, duration = 0.12, type: OscillatorType = 'triangle') {
   try {
     audioCtx ??= new AudioContext()
     if (audioCtx.state === 'suspended') {
@@ -51,14 +51,14 @@ function playBeep() {
     }
     const osc = audioCtx.createOscillator()
     const gain = audioCtx.createGain()
-    osc.type = 'triangle'
-    osc.frequency.value = 3600
-    gain.gain.setValueAtTime(0.35, audioCtx.currentTime)
-    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.12)
+    osc.type = type
+    osc.frequency.value = frequency
+    gain.gain.setValueAtTime(volume, audioCtx.currentTime)
+    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration)
     osc.connect(gain)
     gain.connect(audioCtx.destination)
     osc.start()
-    osc.stop(audioCtx.currentTime + 0.12)
+    osc.stop(audioCtx.currentTime + duration)
   } catch {
     // 浏览器不支持或未获授权时静默忽略
   }
@@ -530,6 +530,7 @@ export default function App() {
       return
     }
 
+    playBeep(400, 4.0, 0.4, 'square')
     lockedRef.current = true
     setPhotoScanning(true)
     let ocrPhoto: Blob | undefined
@@ -580,6 +581,9 @@ export default function App() {
         }, 'image/jpeg', 0.95)
       })
 
+      showBanner('照片已拍摄，正在识别…', 60000, ocrPhoto)
+      await scanner.stop()
+
       const result = await recognizeCoilNumber(ocrPhoto)
       if (!result.coilNo) {
         const validCandidates = result.candidates
@@ -609,17 +613,21 @@ export default function App() {
           reasons.push('没有识别到钢卷号')
         }
         showBanner(
-          `${reasons.join('；')}。请核对后手动录入。`,
+          `OCR识别失败：${reasons.join('；')}。请手动录入。`,
           60000,
           ocrPhoto,
         )
-        handleManualEntry(ocrPhoto ?? null)
+        handleManualEntry(ocrPhoto)
         return
       }
 
-      await scanner.stop()
       const parsed = parseBarcode(result.coilNo)
       parsed.fields.netWeightKg = result.netWeightKg
+      showBanner(
+        `OCR识别成功：${result.coilNo}${result.netWeightKg == null ? '' : `，净重 ${result.netWeightKg} KG`}`,
+        6000,
+        ocrPhoto,
+      )
       setPending({
         fields: parsed.fields,
         barcodeType: '一维码',
@@ -628,7 +636,7 @@ export default function App() {
         autoFocusCoilNo: false,
         netWeightInput: result.netWeightKg == null ? '' : String(result.netWeightKg),
         location: { ...location },
-        image: ocrPhoto ?? null,
+        image: ocrPhoto,
         imageBounds: null,
       })
     } catch (error) {
