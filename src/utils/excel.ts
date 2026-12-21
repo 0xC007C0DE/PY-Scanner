@@ -21,6 +21,10 @@ type EmbeddedImage = {
   row: number
 }
 
+export type ExportProgress =
+  | { phase: 'preparing'; completed: number; total: number }
+  | { phase: 'compressing' }
+
 function getImageExtension(image: Blob): ImageExtension {
   switch (image.type.toLowerCase()) {
     case 'image/jpeg':
@@ -145,10 +149,14 @@ function getFileName(): string {
   return `${dateStr}仓库盘点数据(${timeStr}).xlsx`
 }
 
-export async function exportRecords(records: ScanRecord[]): Promise<void> {
+export async function exportRecords(
+  records: ScanRecord[],
+  onProgress?: (progress: ExportProgress) => void,
+): Promise<void> {
   const images: EmbeddedImage[] = []
   const dataRows: string[] = []
 
+  onProgress?.({ phase: 'preparing', completed: 0, total: records.length })
   for (const [index, item] of records.entries()) {
     const rowNumber = index + 2
     const tons =
@@ -198,6 +206,16 @@ export async function exportRecords(records: ScanRecord[]): Promise<void> {
 
     const rowHeight = item.image ? ` ht="${IMAGE_ROW_HEIGHT}" customHeight="1"` : ''
     dataRows.push(`<row r="${rowNumber}"${rowHeight}>${cells}</row>`)
+    if ((index + 1) % 10 === 0 || index === records.length - 1) {
+      onProgress?.({
+        phase: 'preparing',
+        completed: index + 1,
+        total: records.length,
+      })
+    }
+    if ((index + 1) % 20 === 0) {
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 0))
+    }
   }
 
   const headers = ['钢卷号', '吨数', '实际库位', '记录时间', '采集方式', '采集照片']
@@ -257,6 +275,7 @@ export async function exportRecords(records: ScanRecord[]): Promise<void> {
     }
   }
 
+  onProgress?.({ phase: 'compressing' })
   const buffer = await createZip(files)
   const url = URL.createObjectURL(new Blob([buffer], { type: XLSX_MIME_TYPE }))
   const link = document.createElement('a')

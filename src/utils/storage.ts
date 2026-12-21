@@ -10,7 +10,7 @@ let databasePromise: Promise<IDBDatabase> | null = null
 export const DEFAULT_LOCATION: Location = { row: 1, layer: 1, slot: 1 }
 export const LOCATION_LIMITS = {
   row: { min: 0, max: 99 },
-  layer: { min: 1, max: 3 },
+  layer: { min: 1, max: 2 },
   slot: { min: 1, max: 22 },
 } as const
 

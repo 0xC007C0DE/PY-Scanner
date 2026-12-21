@@ -12,7 +12,7 @@ import {
   COIL_OCR_CONFIDENCE_THRESHOLD,
   recognizeCoilNumber,
 } from './utils/ocr'
-import { exportRecords } from './utils/excel'
+import { exportRecords, type ExportProgress } from './utils/excel'
 import {
   clampLocationValue,
   clearAllData,
@@ -34,7 +34,7 @@ type PendingScan = {
   rawContent: string
   autoFocusCoilNo: boolean
   netWeightInput: string
-  location: Location
+  locationInput: Record<keyof Location, string>
   image: Blob | null
   imageBounds: ImageBounds | null
 }
@@ -67,6 +67,14 @@ function playBeep(frequency = 3333, volume = 3.333, duration = 0.12, type: Oscil
 function todayText(): string {
   const d = new Date()
   return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`
+}
+
+function getLocationInput(location: Location): Record<keyof Location, string> {
+  return {
+    row: String(location.row),
+    layer: String(location.layer),
+    slot: String(location.slot),
+  }
 }
 
 function formatStorageSize(bytes: number, decimals = 2) {
@@ -120,29 +128,22 @@ function LocationDigit({
 function LocationDigitInput({
   label,
   value,
-  min,
-  max,
   onChange,
 }: {
   label: string
-  value: number
-  min?: number
-  max?: number
-  onChange: (next: number) => void
+  value: string
+  onChange: (next: string) => void
 }) {
   return (
     <div className="digit">
       <div className="digit-label">{label}</div>
       <input
         className="digit-input"
-        type="number"
+        type="text"
         inputMode="numeric"
-        min={min}
-        max={max}
-        step={1}
-        value={Number.isFinite(value) ? value : ''}
+        value={value}
         onChange={(event) => {
-          onChange(event.currentTarget.valueAsNumber)
+          onChange(event.currentTarget.value)
         }}
       />
     </div>
@@ -150,31 +151,29 @@ function LocationDigitInput({
 }
 
 function LocationInputs({
-  location,
+  locationInput,
   onChange,
 }: {
-  location: Location
-  onChange: (part: keyof Location, value: number) => void
+  locationInput: Record<keyof Location, string>
+  onChange: (part: keyof Location, value: string) => void
 }) {
   return (
     <div className="digits digits-input">
       <LocationDigitInput
         label="排号"
-        value={location.row}
-        min={LOCATION_LIMITS.row.min}
-        max={LOCATION_LIMITS.row.max}
+        value={locationInput.row}
         onChange={(value) => onChange('row', value)}
       />
       <span className="digit-sep">-</span>
       <LocationDigitInput
         label="层号"
-        value={location.layer}
+        value={locationInput.layer}
         onChange={(value) => onChange('layer', value)}
       />
       <span className="digit-sep">-</span>
       <LocationDigitInput
         label="序号"
-        value={location.slot}
+        value={locationInput.slot}
         onChange={(value) => onChange('slot', value)}
       />
     </div>
@@ -223,13 +222,16 @@ export default function App() {
   const lockedRef = useRef(false)
   const lastIgnoredRef = useRef({ text: '', time: 0 })
   const handleHitRef = useRef<(hit: ScanHit) => void>(() => {})
+  const confirmPendingRef = useRef<(scan: PendingScan) => void>(() => {})
 
   const [records, setRecords] = useState<ScanRecord[]>([])
   const [recordsLoaded, setRecordsLoaded] = useState(false)
   const [recordsLoadError, setRecordsLoadError] = useState(false)
   const [location, setLocation] = useState<Location>(() => loadLastLocation())
   const [autoLocationEnabled, setAutoLocationEnabled] = useState(true)
-  const [reverseLocationEnabled, setReverseLocationEnabled] = useState(false)
+  const [reverseLocationEnabled, setReverseLocationEnabled] = useState(true)
+  const [quickScanEnabled, setQuickScanEnabled] = useState(false)
+  const [quickScanNeedsReview, setQuickScanNeedsReview] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [managementOpen, setManagementOpen] = useState(false)
   const [pending, setPending] = useState<PendingScan | null>(null)
@@ -239,6 +241,7 @@ export default function App() {
   } | null>(null)
   const [cameraReady, setCameraReady] = useState(false)
   const [photoScanning, setPhotoScanning] = useState(false)
+  const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null)
   const [exportSuccess, setExportSuccess] = useState(false)
   const [toast, setToast] = useState('')
   const [banner, setBanner] = useState('')
@@ -248,6 +251,7 @@ export default function App() {
   const [zoomIndicator, setZoomIndicator] = useState<number | null>(null)
   const [zoomControlActive, setZoomControlActive] = useState(false)
   const zoomPreferenceRef = useRef<number | null>(null)
+  const exportingRef = useRef(false)
   const toastTimerRef = useRef<number | null>(null)
   const exportSuccessTimerRef = useRef<number | null>(null)
   const bannerTimerRef = useRef<number | null>(null)
@@ -304,17 +308,14 @@ export default function App() {
     }))
   }
 
-  const updateLocationValue = (part: keyof Location, value: number) => {
+  const updateLocationValue = (part: keyof Location, value: string) => {
     setPending((current) =>
       current
         ? {
             ...current,
-            location: {
-              ...current.location,
-              [part]:
-                part === 'row' && Number.isFinite(value)
-                  ? clampLocationValue(part, value)
-                  : value,
+            locationInput: {
+              ...current.locationInput,
+              [part]: value,
             },
           }
         : current,
@@ -413,18 +414,21 @@ export default function App() {
     lockedRef.current = true
     playBeep()
     void scanner.stop()
-    setPending({
+    const scanPending: PendingScan = {
       fields: parsed.fields,
       barcodeType,
       collectionMethod: '条码扫描',
       rawContent: hit.text,
       autoFocusCoilNo: false,
       netWeightInput: parsed.fields.netWeightKg == null ? '' : String(parsed.fields.netWeightKg),
-      location: { ...location },
+      locationInput: getLocationInput(location),
       image: hit.image,
       imageBounds: hit.imageBounds,
-    })
-  }, [location, scanner, showBanner])
+    }
+    setPending(scanPending)
+    setQuickScanNeedsReview(false)
+    if (quickScanEnabled) confirmPendingRef.current(scanPending)
+  }, [location, quickScanEnabled, scanner, showBanner])
 
   useEffect(() => {
     handleHitRef.current = handleHit
@@ -508,7 +512,7 @@ export default function App() {
       rawContent: '',
       autoFocusCoilNo: true,
       netWeightInput: '',
-      location: { ...location },
+      locationInput: getLocationInput(location),
       image,
       imageBounds: null,
     })
@@ -635,7 +639,7 @@ export default function App() {
         rawContent: result.text.trim(),
         autoFocusCoilNo: false,
         netWeightInput: result.netWeightKg == null ? '' : String(result.netWeightKg),
-        location: { ...location },
+        locationInput: getLocationInput(location),
         image: ocrPhoto,
         imageBounds: null,
       })
@@ -648,47 +652,51 @@ export default function App() {
     }
   }
 
-  async function handleConfirm() {
-    if (!pending) return
+  async function handleConfirm(pendingOverride?: PendingScan) {
+    const scan = pendingOverride ?? pending
+    if (!scan) return
     dismissBanner()
-    const pendingLocation = pending.location
+    const requiresQuickScanReview =
+      quickScanEnabled && scan.collectionMethod === '条码扫描'
     if (
-      !Number.isInteger(pendingLocation.row) ||
-      pendingLocation.row < LOCATION_LIMITS.row.min ||
-      pendingLocation.row > LOCATION_LIMITS.row.max ||
-      !Number.isInteger(pendingLocation.layer) ||
-      pendingLocation.layer < LOCATION_LIMITS.layer.min ||
-      pendingLocation.layer > LOCATION_LIMITS.layer.max ||
-      !Number.isInteger(pendingLocation.slot) ||
-      pendingLocation.slot < LOCATION_LIMITS.slot.min ||
-      pendingLocation.slot > LOCATION_LIMITS.slot.max
+      !/^\d+$/.test(scan.locationInput.row) ||
+      !/^\d+$/.test(scan.locationInput.layer) ||
+      !/^\d+$/.test(scan.locationInput.slot)
     ) {
-      showBanner('库位无效：排号需为0-99，层号需为1-3，序号需为1-22')
+      showBanner('库位不能为空且必须为纯数字')
+      if (requiresQuickScanReview) setQuickScanNeedsReview(true)
       return
+    }
+    const pendingLocation: Location = {
+      row: Number(scan.locationInput.row),
+      layer: Number(scan.locationInput.layer),
+      slot: Number(scan.locationInput.slot),
     }
 
-    const coilNo = pending.fields.coilNo.trim()
+    const coilNo = scan.fields.coilNo.trim()
     if (!isValidCoilNumber(coilNo)) {
-      showBanner('钢卷号格式应为：首位字母 + 八位数字 + 末位字母或数字')
+      showBanner('钢卷号校验无效')
+      if (requiresQuickScanReview) setQuickScanNeedsReview(true)
       return
     }
-    if (pending.netWeightInput !== '' && !/^\d{4,5}$/.test(pending.netWeightInput)) {
-      showBanner('净重需为4至5位数字')
+    if (scan.netWeightInput !== '' && !/^\d{4,5}$/.test(scan.netWeightInput)) {
+      showBanner('净重不符合要求')
+      if (requiresQuickScanReview) setQuickScanNeedsReview(true)
       return
     }
     const next: ScanRecord = {
-      ...pending.fields,
+      ...scan.fields,
       coilNo,
-      netWeightKg: pending.netWeightInput === '' ? null : Number(pending.netWeightInput),
+      netWeightKg: scan.netWeightInput === '' ? null : Number(scan.netWeightInput),
       row: pendingLocation.row,
       layer: pendingLocation.layer,
       slot: pendingLocation.slot,
       location: formatLocation(pendingLocation),
-      image: pending.image,
-      imageBounds: pending.imageBounds,
-      collectionMethod: pending.collectionMethod,
-      barcodeType: pending.barcodeType,
-      rawContent: pending.rawContent || coilNo,
+      image: scan.image,
+      imageBounds: scan.imageBounds,
+      collectionMethod: scan.collectionMethod,
+      barcodeType: scan.barcodeType,
+      rawContent: scan.rawContent || coilNo,
       scannedAt: new Date().toLocaleString('zh-CN', { hour12: false }),
     }
     const hasLocationCollision = records.some(
@@ -701,6 +709,7 @@ export default function App() {
       hasLocationCollision &&
       !window.confirm(`库位 ${next.location} 重合，请检查是否正确。`)
     ) {
+      if (requiresQuickScanReview) setQuickScanNeedsReview(true)
       return
     }
 
@@ -721,6 +730,7 @@ export default function App() {
     } catch (error) {
       const message = error instanceof Error ? error.message : '未知错误'
       showBanner(`扫描记录保存失败：${message}`)
+      if (requiresQuickScanReview) setQuickScanNeedsReview(true)
       return
     }
     const nextRecords = [...records.filter((item) => item.coilNo !== next.coilNo), savedRecord]
@@ -731,6 +741,7 @@ export default function App() {
     setLocation(followingLocation)
     saveLastLocation(followingLocation)
     setPending(null)
+    setQuickScanNeedsReview(false)
     dismissBanner()
     setToast('信息录入成功')
     if (toastTimerRef.current != null) {
@@ -740,14 +751,21 @@ export default function App() {
     resumeScan()
   }
 
+  useEffect(() => {
+    confirmPendingRef.current = (scan) => {
+      void handleConfirm(scan)
+    }
+  })
+
   function handleCancel() {
     dismissBanner()
     setPending(null)
+    setQuickScanNeedsReview(false)
     resumeScan()
   }
 
   async function handleClear() {
-    if (!window.confirm('确认清空全部盘点记录？此操作不可恢复。')) return
+    if (!window.confirm('⚠️ 确认清空全部数据？此操作不可恢复！')) return
     try {
       await clearAllData()
     } catch (error) {
@@ -772,6 +790,7 @@ export default function App() {
   }
 
   async function handleExport() {
+    if (exportingRef.current) return
     if (exportSuccessTimerRef.current != null) {
       window.clearTimeout(exportSuccessTimerRef.current)
       exportSuccessTimerRef.current = null
@@ -781,8 +800,10 @@ export default function App() {
       window.alert('暂无记录可导出')
       return
     }
+    exportingRef.current = true
+    setExportProgress({ phase: 'preparing', completed: 0, total: records.length })
     try {
-      await exportRecords(records)
+      await exportRecords(records, setExportProgress)
       if (exportSuccessTimerRef.current != null) {
         window.clearTimeout(exportSuccessTimerRef.current)
       }
@@ -794,6 +815,9 @@ export default function App() {
     } catch (error) {
       const message = error instanceof Error ? error.message : '未知错误'
       showBanner(`Excel导出失败：${message}`)
+    } finally {
+      exportingRef.current = false
+      setExportProgress(null)
     }
   }
 
@@ -1050,8 +1074,51 @@ export default function App() {
       ) : null}
 
       <div className="actions">
-        <button type="button" className="primary" onClick={handleExport}>
-          {exportSuccess ? '导出成功，请查看下载列表' : '导出 Excel'}
+        <button
+          type="button"
+          className={`primary export-button${exportProgress ? ' is-exporting' : ''}`}
+          disabled={exportProgress !== null}
+          aria-label={
+            exportProgress?.phase === 'preparing'
+              ? `正在准备导出，已处理 ${Math.round(
+                  (exportProgress.completed / exportProgress.total) * 100,
+                )}%`
+              : exportProgress?.phase === 'compressing'
+                ? '正在压缩 Excel 文件'
+                : undefined
+          }
+          onClick={() => void handleExport()}
+        >
+          {exportProgress ? (
+            <>
+              <span
+                className={`export-progress-bar${
+                  exportProgress.phase === 'compressing' ? ' is-indeterminate' : ''
+                }`}
+                style={
+                  exportProgress.phase === 'preparing'
+                    ? {
+                        width: `${
+                          (exportProgress.completed / exportProgress.total) * 100
+                        }%`,
+                      }
+                    : undefined
+                }
+                aria-hidden="true"
+              />
+              <span className="export-button-label" aria-live="polite">
+                {exportProgress.phase === 'preparing'
+                  ? `正在准备导出 ${Math.round(
+                      (exportProgress.completed / exportProgress.total) * 100,
+                    )}%`
+                  : '正在压缩 Excel…'}
+              </span>
+            </>
+          ) : exportSuccess ? (
+            '导出成功，请查看下载列表'
+          ) : (
+            '导出 Excel'
+          )}
         </button>
       </div>
       <div className="settings-actions">
@@ -1095,10 +1162,24 @@ export default function App() {
               {reverseLocationEnabled ? '开启' : '关闭'}
             </button>
           </div>
+          <div className="setting-item">
+            <div className="setting-description">
+              <strong>快速扫描</strong>
+              <span>识别到有效条码后自动保存，不打开确认界面</span>
+            </div>
+            <button
+              type="button"
+              className={`setting-toggle${quickScanEnabled ? ' is-enabled' : ''}`}
+              aria-pressed={quickScanEnabled}
+              onClick={() => setQuickScanEnabled((enabled) => !enabled)}
+            >
+              {quickScanEnabled ? '开启' : '关闭'}
+            </button>
+          </div>
         </section>
       ) : null}
 
-      {pending ? (
+      {pending && (!quickScanEnabled || quickScanNeedsReview || pending.collectionMethod !== '条码扫描') ? (
         <div className="mask">
           <div className="dialog">
             <button
@@ -1180,9 +1261,12 @@ export default function App() {
               </div>
             </dl>
             <h2>库位调整</h2>
-            <LocationInputs location={pending.location} onChange={updateLocationValue} />
+            <LocationInputs
+              locationInput={pending.locationInput}
+              onChange={updateLocationValue}
+            />
             <div className="dialog-actions">
-              <button type="button" className="primary" onClick={handleConfirm}>
+              <button type="button" className="primary" onClick={() => void handleConfirm()}>
                 确定
               </button>
             </div>
