@@ -2,6 +2,11 @@
   box-sizing: border-box;
 }
 
+:root {
+  --monospace-font: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas,
+    "Liberation Mono", "DejaVu Sans Mono", "Courier New", monospace;
+}
+
 html,
 body {
   margin: 0;
@@ -9,9 +14,16 @@ body {
 }
 
 body {
-  font-family: system-ui, -apple-system, sans-serif;
+  font-family: var(--monospace-font);
   background: #f4f4f5;
   color: #111;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
 }
 
 button {

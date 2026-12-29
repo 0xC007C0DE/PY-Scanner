@@ -40,8 +40,8 @@ type PendingScan = {
 }
 
 let audioCtx: AudioContext | null = null
-const OCR_CAPTURE_SCALE_X = 0.8
-const OCR_CAPTURE_SCALE_Y = 0.4
+const OCR_CAPTURE_SCALE_X = 0.9
+const OCR_CAPTURE_SCALE_Y = 0.55
 
 function playBeep(frequency = 3333, volume = 3.333, duration = 0.12, type: OscillatorType = 'triangle') {
   try {
@@ -628,7 +628,7 @@ export default function App() {
       const parsed = parseBarcode(result.coilNo)
       parsed.fields.netWeightKg = result.netWeightKg
       showBanner(
-        `OCR识别成功：${result.coilNo}${result.netWeightKg == null ? '' : `，净重 ${result.netWeightKg} KG`}`,
+        `${result.source === 'barcode' ? '条码识别成功' : 'OCR识别成功'}：${result.coilNo}${result.netWeightKg == null ? '' : `，净重 ${result.netWeightKg} KG`}`,
         6000,
         ocrPhoto,
       )

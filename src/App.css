@@ -42,7 +42,7 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font-family: monospace;
+  font-family: var(--monospace-font);
 }
 
 .page {
@@ -110,10 +110,10 @@ h2 {
 
 .ocr-guide {
   position: absolute;
-  top: 30%;
-  left: 10%;
-  width: 80%;
-  height: 40%;
+  top: 22.5%;
+  left: 5%;
+  width: 90%;
+  height: 55%;
   z-index: 1;
   border: 2px dashed rgba(255, 255, 255, 0.9);
   border-radius: 8px;

@@ -6,6 +6,8 @@ const AUTO_TORCH_DISABLE_BRIGHTNESS = 230
 const AUTO_TORCH_MIN_SWITCH_INTERVAL_MS = 5000
 const SCAN_INTERVAL_MS = 250
 const MAX_CROP_ASPECT_RATIO = 3.2
+// 宽条码的最小裁剪高度按更严的宽高比补齐（相当于原 3.2 的两倍高度）
+const MIN_HEIGHT_ASPECT_RATIO = 1.6
 
 export type ScanHit = {
   text: string
@@ -440,7 +442,9 @@ export function createScanner() {
 
     const wideBarcode = rotatedBounds.width >= rotatedBounds.height
     const paddingX = Math.max(8, Math.round(rotatedBounds.width * (wideBarcode ? 0.3 : 0.9)))
-    const paddingY = Math.max(8, Math.round(rotatedBounds.height * (wideBarcode ? 0.9 : 0.3)))
+    const paddingY = wideBarcode
+      ? Math.max(16, Math.round(rotatedBounds.height * 0.9))
+      : Math.max(8, Math.round(rotatedBounds.height * 0.3))
     let left = Math.max(0, Math.floor(rotatedBounds.x - paddingX))
     let right = Math.min(rotatedWidth, Math.ceil(rotatedBounds.x + rotatedBounds.width + paddingX))
     let width = right - left
@@ -450,7 +454,7 @@ export function createScanner() {
     if (width <= 0 || height <= 0) return failure('定位框完全位于画面外')
 
     if (wideBarcode) {
-      const minHeight = Math.min(rotatedHeight, Math.ceil(width / MAX_CROP_ASPECT_RATIO))
+      const minHeight = Math.min(rotatedHeight, Math.ceil(width / MIN_HEIGHT_ASPECT_RATIO))
       if (height < minHeight) {
         const centerY = (top + bottom) / 2
         top = Math.max(0, Math.floor(centerY - minHeight / 2))
