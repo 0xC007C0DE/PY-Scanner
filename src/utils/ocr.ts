@@ -43,6 +43,15 @@ const BARCODE_FORMATS: ReaderOptions['formats'] = [
 let workerPromise: Promise<OcrWorker> | null = null
 let defaultPsm: PsmValue | null = null
 
+type ActiveWeightRecognition = {
+  cancelled: boolean
+  workerPromise: Promise<OcrWorker> | null
+  worker: OcrWorker | null
+  rejectCancelled: (reason: Error) => void
+}
+
+let activeWeightRecognition: ActiveWeightRecognition | null = null
+
 type CoilCandidate = {
   word: OcrWord
   coilNo: string
@@ -55,6 +64,12 @@ type CandidateSummary = Omit<CoilCandidate, 'word'> & {
 }
 
 type SingleImageResult = Awaited<ReturnType<typeof recognizeSingleImage>>
+
+export type NetWeightRecognitionResult = {
+  netWeightKg: number | null
+  coilNo: string | null
+  failureReason: string | null
+}
 
 export type CoilRecognitionResult = {
   text: string
@@ -87,8 +102,10 @@ function getWorker(): Promise<OcrWorker> {
     })()
     workerPromise = pending
     void pending.catch(() => {
-      if (workerPromise === pending) workerPromise = null
-      defaultPsm = null
+      if (workerPromise === pending) {
+        workerPromise = null
+        defaultPsm = null
+      }
     })
   }
   return workerPromise
@@ -369,6 +386,18 @@ function findCoilCandidates(words: OcrWord[]): CoilCandidate[] {
   })
 }
 
+function parseNetWeightKg(text: string): number | null {
+  const numericText = text.replace(/\s/g, '')
+  if (!/^\d+(?:[.,]\d+)*$/.test(numericText)) return null
+
+  const value = Number(numericText.replace(/,/g, ''))
+  return Number.isFinite(value) &&
+    value >= MIN_NET_WEIGHT_KG &&
+    value <= MAX_NET_WEIGHT_KG
+    ? value
+    : null
+}
+
 function findNearbyWeightCandidates(
   words: OcrWord[],
   coilWord: OcrWord,
@@ -382,17 +411,8 @@ function findNearbyWeightCandidates(
   const coilHeight = coilBounds.y1 - coilBounds.y0
   const coilCenterX = (coilBounds.x0 + coilBounds.x1) / 2
   const weightCandidates = words.flatMap((word) => {
-    const numericText = word.text.replace(/\s/g, '')
-    if (!/^\d+(?:[.,]\d+)*$/.test(numericText)) return []
-
-    const value = Number(numericText.replace(/,/g, ''))
-    if (
-      !Number.isFinite(value) ||
-      value < MIN_NET_WEIGHT_KG ||
-      value > MAX_NET_WEIGHT_KG
-    ) {
-      return []
-    }
+    const value = parseNetWeightKg(word.text)
+    if (value == null) return []
 
     const bounds = word.bbox
     const gapAbove = coilBounds.y0 - bounds.y1
@@ -422,6 +442,29 @@ function findNearbyWeightCandidates(
     (a, b) => a.gapAbove - b.gapAbove || a.horizontalDistance - b.horizontalDistance,
   )
   return weightCandidates
+}
+
+function describeWeightRecognitionFailure(attempts: SingleImageResult[]): string {
+  const diagnostics = attempts.map((attempt) => attempt.weightDiagnostics)
+  if (diagnostics.some((item) => item.ambiguousCoilNumber)) {
+    return '截图中识别到多个钢卷号候选，无法确定重量对应位置'
+  }
+  if (!diagnostics.some((item) => item.hasCoilNumber)) {
+    return '截图中未识别到有效钢卷号，无法按钢卷号定位重量'
+  }
+
+  const candidateValues = [...new Set(diagnostics.flatMap((item) => item.candidateValues))]
+  if (candidateValues.length === 0) {
+    return `未识别到 ${MIN_NET_WEIGHT_KG}–${MAX_NET_WEIGHT_KG} KG 范围内的纯数字重量`
+  }
+  const valuesText = candidateValues.join('、')
+  if (!diagnostics.some((item) => item.hasNearbyWeightNumber)) {
+    return `识别到数字 ${valuesText}，但不在钢卷号上方近邻区域`
+  }
+  if (!diagnostics.some((item) => item.hasOverlappingWeightNumber)) {
+    return `识别到数字 ${valuesText}，虽在钢卷号附近，但与钢卷号水平范围未重叠`
+  }
+  return `识别到数字 ${valuesText}，但无法确定其为净重`
 }
 
 function findNetWeightKg(words: OcrWord[], coilWord: OcrWord): number | null {
@@ -463,6 +506,13 @@ async function recognizeSingleImage(image: Blob, worker: OcrWorker) {
       : weightLinkedCandidates.length === 1
         ? weightLinkedCandidates[0]
         : undefined
+  const nearbyWeightCandidates = qualifiedCandidates.flatMap((candidate) =>
+    findNearbyWeightCandidates(words, candidate.word),
+  )
+  const candidateValues = words.flatMap((word) => {
+    const value = parseNetWeightKg(word.text)
+    return value == null ? [] : [value]
+  })
 
   return {
     text,
@@ -472,6 +522,15 @@ async function recognizeSingleImage(image: Blob, worker: OcrWorker) {
       ? findNetWeightKg(words, coilCandidate.word)
       : null,
     selectionAmbiguous,
+    weightDiagnostics: {
+      hasCoilNumber: qualifiedCandidates.length > 0,
+      ambiguousCoilNumber: selectionAmbiguous,
+      candidateValues,
+      hasNearbyWeightNumber: nearbyWeightCandidates.length > 0,
+      hasOverlappingWeightNumber: nearbyWeightCandidates.some(
+        (candidate) => candidate.horizontalOverlap,
+      ),
+    },
     candidates: rankedCandidates.map(({ coilNo, confidence, validFormat, nearbyWeightKg }) => ({
       coilNo,
       confidence,
@@ -479,6 +538,93 @@ async function recognizeSingleImage(image: Blob, worker: OcrWorker) {
       nearbyWeightKg,
     })),
   }
+}
+
+export async function recognizeNetWeightKg(
+  image: Blob,
+): Promise<NetWeightRecognitionResult> {
+  if (activeWeightRecognition) {
+    throw new Error('净重 OCR 已在运行')
+  }
+
+  let rejectCancelled: ActiveWeightRecognition['rejectCancelled'] = () => {}
+  const cancelled = new Promise<never>((_, reject) => {
+    rejectCancelled = reject
+  })
+  const active: ActiveWeightRecognition = {
+    cancelled: false,
+    workerPromise: null,
+    worker: null,
+    rejectCancelled: (reason) => rejectCancelled(reason),
+  }
+  activeWeightRecognition = active
+
+  const run = async (): Promise<NetWeightRecognitionResult> => {
+    const pendingWorker = getWorker()
+    active.workerPromise = pendingWorker
+    const worker = await pendingWorker
+    active.worker = worker
+    if (active.cancelled) {
+      if (workerPromise === pendingWorker) {
+        workerPromise = null
+        defaultPsm = null
+      }
+      await worker.terminate()
+      throw new Error('净重 OCR 已取消')
+    }
+
+    const bitmap = await createImageBitmap(image)
+
+    try {
+      if (active.cancelled) throw new Error('净重 OCR 已取消')
+      const attempts: SingleImageResult[] = []
+      let bestAttempt: SingleImageResult | null = null
+      for (const angle of OCR_ORIENTATIONS) {
+        const orientedImage = await prepareOcrImage(bitmap, angle)
+        const result = await Promise.race([
+          recognizeSingleImage(orientedImage, worker),
+          cancelled,
+        ])
+        if (!bestAttempt || scoreAttempt(result) > scoreAttempt(bestAttempt)) {
+          bestAttempt = result
+        }
+        if (result.netWeightKg != null) {
+          return {
+            netWeightKg: result.netWeightKg,
+            coilNo: result.coilNo,
+            failureReason: null,
+          }
+        }
+        attempts.push(result)
+      }
+      return {
+        netWeightKg: null,
+        coilNo: bestAttempt?.coilNo ?? null,
+        failureReason: describeWeightRecognitionFailure(attempts),
+      }
+    } finally {
+      bitmap.close()
+    }
+  }
+
+  try {
+    return await Promise.race([run(), cancelled])
+  } finally {
+    if (activeWeightRecognition === active) activeWeightRecognition = null
+  }
+}
+
+export async function cancelNetWeightRecognition(): Promise<void> {
+  const active = activeWeightRecognition
+  if (!active) return
+
+  active.cancelled = true
+  active.rejectCancelled(new Error('净重 OCR 已取消'))
+  if (active.workerPromise === workerPromise) {
+    workerPromise = null
+    defaultPsm = null
+  }
+  if (active.worker) await active.worker.terminate()
 }
 
 function scoreAttempt(result: SingleImageResult): number {

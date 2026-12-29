@@ -701,6 +701,14 @@ dd {
   background: var(--input-focus);
 }
 
+.coil-input.has-ocr-mismatch {
+  border-color: #dc2626;
+}
+
+.coil-input.has-ocr-mismatch:focus {
+  outline-color: #dc2626;
+}
+
 .weight-input {
   width: min(180px, 48vw);
   min-height: 42px;
@@ -799,6 +807,13 @@ dd {
   overflow-wrap: anywhere;
 }
 
+.scan-alert--info {
+  background: #dcfce7;
+  color: #166534;
+  border-bottom-color: #22c55e;
+  box-shadow: 0 4px 16px rgba(22, 163, 74, 0.2);
+}
+
 .scan-alert-image {
   display: block;
   max-width: min(200px, 70vw);
@@ -814,6 +829,12 @@ dd {
     background: #713f12;
     color: #fef3c7;
     border-bottom-color: #a16207;
+  }
+
+  .scan-alert--info {
+    background: #14532d;
+    color: #dcfce7;
+    border-bottom-color: #22c55e;
   }
 }
 

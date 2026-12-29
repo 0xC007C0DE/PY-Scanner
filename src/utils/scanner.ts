@@ -7,7 +7,7 @@ const AUTO_TORCH_MIN_SWITCH_INTERVAL_MS = 5000
 const SCAN_INTERVAL_MS = 250
 const MAX_CROP_ASPECT_RATIO = 3.2
 // 宽条码的最小裁剪高度按更严的宽高比补齐（相当于原 3.2 的两倍高度）
-const MIN_HEIGHT_ASPECT_RATIO = 1.6
+const MIN_HEIGHT_ASPECT_RATIO = 1.5
 
 export type ScanHit = {
   text: string

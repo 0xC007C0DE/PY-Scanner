@@ -9,8 +9,10 @@ import {
   type TorchMode,
 } from './utils/scanner'
 import {
+  cancelNetWeightRecognition,
   COIL_OCR_CONFIDENCE_THRESHOLD,
   recognizeCoilNumber,
+  recognizeNetWeightKg,
 } from './utils/ocr'
 import { exportRecords, type ExportProgress } from './utils/excel'
 import {
@@ -33,11 +35,15 @@ type PendingScan = {
   collectionMethod: ScanRecord['collectionMethod']
   rawContent: string
   autoFocusCoilNo: boolean
+  ocrCoilNo: string | null
   netWeightInput: string
   locationInput: Record<keyof Location, string>
   image: Blob | null
   imageBounds: ImageBounds | null
+  netWeightRecognizing: boolean
 }
+
+type BannerVariant = 'warning' | 'info'
 
 let audioCtx: AudioContext | null = null
 const OCR_CAPTURE_SCALE_X = 0.9
@@ -223,6 +229,8 @@ export default function App() {
   const lastIgnoredRef = useRef({ text: '', time: 0 })
   const handleHitRef = useRef<(hit: ScanHit) => void>(() => {})
   const confirmPendingRef = useRef<(scan: PendingScan) => void>(() => {})
+  const barcodeOcrTokenRef = useRef(0)
+  const confirmingRef = useRef(false)
 
   const [records, setRecords] = useState<ScanRecord[]>([])
   const [recordsLoaded, setRecordsLoaded] = useState(false)
@@ -245,6 +253,7 @@ export default function App() {
   const [exportSuccess, setExportSuccess] = useState(false)
   const [toast, setToast] = useState('')
   const [banner, setBanner] = useState('')
+  const [bannerVariant, setBannerVariant] = useState<BannerVariant>('warning')
   const [bannerImageUrl, setBannerImageUrl] = useState<string | null>(null)
   const [torchMode, setTorchMode] = useState<TorchMode>('off')
   const [cameraZoom, setCameraZoom] = useState<CameraZoomRange | null>(null)
@@ -271,9 +280,15 @@ export default function App() {
     setBannerImageUrl(null)
   }, [])
 
-  const showBanner = useCallback((message: string, duration = 6000, image?: Blob) => {
+  const showBanner = useCallback((
+    message: string,
+    duration = 6000,
+    image?: Blob,
+    variant: BannerVariant = 'warning',
+  ) => {
     dismissBanner()
     setBanner(message)
+    setBannerVariant(variant)
     if (image) {
       const imageUrl = URL.createObjectURL(image)
       bannerImageUrlRef.current = imageUrl
@@ -414,21 +429,77 @@ export default function App() {
     lockedRef.current = true
     playBeep()
     void scanner.stop()
+    setQuickScanNeedsReview(false)
+    const scanImage = hit.image
     const scanPending: PendingScan = {
       fields: parsed.fields,
       barcodeType,
       collectionMethod: '条码扫描',
       rawContent: hit.text,
       autoFocusCoilNo: false,
-      netWeightInput: parsed.fields.netWeightKg == null ? '' : String(parsed.fields.netWeightKg),
+      ocrCoilNo: null,
+      netWeightInput: '',
       locationInput: getLocationInput(location),
-      image: hit.image,
+      image: scanImage,
       imageBounds: hit.imageBounds,
+      netWeightRecognizing: scanImage != null,
     }
     setPending(scanPending)
-    setQuickScanNeedsReview(false)
-    if (quickScanEnabled) confirmPendingRef.current(scanPending)
-  }, [location, quickScanEnabled, scanner, showBanner])
+    if (!scanImage) {
+      if (quickScanEnabled) confirmPendingRef.current(scanPending)
+      return
+    }
+
+    const ocrToken = ++barcodeOcrTokenRef.current
+    showBanner('条码已识别，正在识别净重…', 60000, scanImage, 'info')
+    void recognizeNetWeightKg(scanImage).then(
+      ({ netWeightKg, coilNo: ocrCoilNo, failureReason }) => {
+        if (ocrToken !== barcodeOcrTokenRef.current) return
+
+        const completedPending: PendingScan = {
+          ...scanPending,
+          fields: { ...scanPending.fields, netWeightKg },
+          ocrCoilNo,
+          netWeightInput: netWeightKg == null ? '' : String(netWeightKg),
+          netWeightRecognizing: false,
+        }
+        setPending((current) =>
+          current?.image === scanImage
+            ? {
+                ...current,
+                fields: { ...current.fields, netWeightKg },
+                ocrCoilNo,
+                netWeightInput: completedPending.netWeightInput,
+                netWeightRecognizing: false,
+              }
+            : current,
+        )
+        if (netWeightKg == null) {
+          showBanner(
+            `未识别到净重：${failureReason ?? '未找到符合条件的重量数字'}。请手动填写`,
+            6000,
+            scanImage,
+          )
+        } else {
+          dismissBanner()
+        }
+        if (quickScanEnabled) confirmPendingRef.current(completedPending)
+      },
+      (error: unknown) => {
+        if (ocrToken !== barcodeOcrTokenRef.current) return
+
+        const message = error instanceof Error ? error.message : '未知错误'
+        showBanner(`条码已识别，但净重 OCR 失败：${message}`, 60000, scanImage)
+        const completedPending = { ...scanPending, netWeightRecognizing: false }
+        setPending((current) =>
+          current?.image === scanImage
+            ? { ...current, netWeightRecognizing: false }
+            : current,
+        )
+        if (quickScanEnabled) confirmPendingRef.current(completedPending)
+      },
+    )
+  }, [dismissBanner, location, quickScanEnabled, scanner, showBanner])
 
   useEffect(() => {
     handleHitRef.current = handleHit
@@ -503,6 +574,7 @@ export default function App() {
 
   function handleManualEntry(image: Blob | null = null) {
     if (!recordsLoaded) return
+    barcodeOcrTokenRef.current += 1
     lockedRef.current = true
     void scanner.stop()
     setPending({
@@ -511,10 +583,12 @@ export default function App() {
       collectionMethod: '手动录入',
       rawContent: '',
       autoFocusCoilNo: true,
+      ocrCoilNo: null,
       netWeightInput: '',
       locationInput: getLocationInput(location),
       image,
       imageBounds: null,
+      netWeightRecognizing: false,
     })
   }
 
@@ -585,7 +659,7 @@ export default function App() {
         }, 'image/jpeg', 0.95)
       })
 
-      showBanner('照片已拍摄，正在识别…', 60000, ocrPhoto)
+      showBanner('照片已拍摄，正在识别…', 60000, ocrPhoto, 'info')
       await scanner.stop()
 
       const result = await recognizeCoilNumber(ocrPhoto)
@@ -631,6 +705,7 @@ export default function App() {
         `${result.source === 'barcode' ? '条码识别成功' : 'OCR识别成功'}：${result.coilNo}${result.netWeightKg == null ? '' : `，净重 ${result.netWeightKg} KG`}`,
         6000,
         ocrPhoto,
+        'info',
       )
       setPending({
         fields: parsed.fields,
@@ -638,10 +713,12 @@ export default function App() {
         collectionMethod: 'OCR识别',
         rawContent: result.text.trim(),
         autoFocusCoilNo: false,
+        ocrCoilNo: null,
         netWeightInput: result.netWeightKg == null ? '' : String(result.netWeightKg),
         locationInput: getLocationInput(location),
         image: ocrPhoto,
         imageBounds: null,
+        netWeightRecognizing: false,
       })
     } catch (error) {
       const message = error instanceof Error ? error.message : 'OCR 识别失败'
@@ -653,8 +730,32 @@ export default function App() {
   }
 
   async function handleConfirm(pendingOverride?: PendingScan) {
-    const scan = pendingOverride ?? pending
+    if (confirmingRef.current) return
+    confirmingRef.current = true
+    try {
+      await handleConfirmPending(pendingOverride)
+    } finally {
+      confirmingRef.current = false
+    }
+  }
+
+  async function handleConfirmPending(pendingOverride?: PendingScan) {
+    let scan = pendingOverride ?? pending
     if (!scan) return
+    let ocrStopError: string | null = null
+    if (scan.netWeightRecognizing) {
+      barcodeOcrTokenRef.current += 1
+      try {
+        await cancelNetWeightRecognition()
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '未知错误'
+        ocrStopError = message
+      }
+      setPending((current) =>
+        current ? { ...current, netWeightRecognizing: false } : current,
+      )
+      scan = { ...scan, netWeightRecognizing: false }
+    }
     dismissBanner()
     const requiresQuickScanReview =
       quickScanEnabled && scan.collectionMethod === '条码扫描'
@@ -751,6 +852,9 @@ export default function App() {
     setPending(null)
     setQuickScanNeedsReview(false)
     dismissBanner()
+    if (ocrStopError) {
+      showBanner(`信息已保存，但停止净重 OCR 失败：${ocrStopError}`)
+    }
     setToast('信息录入成功')
     if (toastTimerRef.current != null) {
       window.clearTimeout(toastTimerRef.current)
@@ -766,6 +870,7 @@ export default function App() {
   })
 
   function handleCancel() {
+    barcodeOcrTokenRef.current += 1
     dismissBanner()
     setPending(null)
     setQuickScanNeedsReview(false)
@@ -835,11 +940,19 @@ export default function App() {
     () => getRecordsStorageSize(records),
     [records],
   )
+  const hasOcrCoilMismatch = Boolean(
+    pending?.collectionMethod === '条码扫描' &&
+      pending.ocrCoilNo != null &&
+      pending.fields.coilNo.trim().toUpperCase() !== pending.ocrCoilNo,
+  )
 
   return (
     <div className="page">
       {banner ? (
-        <div className="scan-alert" role="alert">
+        <div
+          className={`scan-alert scan-alert--${bannerVariant}`}
+          role={bannerVariant === 'warning' ? 'alert' : 'status'}
+        >
           {banner}
           {bannerImageUrl ? (
             <img
@@ -1204,7 +1317,7 @@ export default function App() {
                 <dt>钢卷号</dt>
                 <dd>
                   <input
-                    className="coil-input"
+                    className={`coil-input${hasOcrCoilMismatch ? ' has-ocr-mismatch' : ''}`}
                     type="text"
                     lang="en"
                     inputMode="text"
@@ -1212,6 +1325,12 @@ export default function App() {
                     autoCorrect="off"
                     spellCheck={false}
                     aria-label="钢卷号"
+                    aria-invalid={hasOcrCoilMismatch}
+                    title={
+                      hasOcrCoilMismatch && pending
+                        ? `OCR 识别结果：${pending.ocrCoilNo}`
+                        : undefined
+                    }
                     maxLength={10}
                     autoFocus={pending.autoFocusCoilNo}
                     value={pending.fields.coilNo}
@@ -1274,7 +1393,11 @@ export default function App() {
               onChange={updateLocationValue}
             />
             <div className="dialog-actions">
-              <button type="button" className="primary" onClick={() => void handleConfirm()}>
+              <button
+                type="button"
+                className="primary"
+                onClick={() => void handleConfirm()}
+              >
                 确定
               </button>
             </div>
