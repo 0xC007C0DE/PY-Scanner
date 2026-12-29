@@ -705,17 +705,25 @@ export default function App() {
         item.layer === next.layer &&
         item.slot === next.slot,
     )
+    const duplicateCoilIndex = records.findIndex((item) => item.coilNo === next.coilNo)
+    if (
+      requiresQuickScanReview &&
+      !quickScanNeedsReview &&
+      (hasLocationCollision || duplicateCoilIndex >= 0)
+    ) {
+      setQuickScanNeedsReview(true)
+      return
+    }
     if (
       hasLocationCollision &&
+      !requiresQuickScanReview &&
       !window.confirm(`库位 ${next.location} 重合，请检查是否正确。`)
     ) {
-      if (requiresQuickScanReview) setQuickScanNeedsReview(true)
       return
     }
 
-    const duplicateCoilIndex = records.findIndex((item) => item.coilNo === next.coilNo)
     const shouldOverwriteCoil = duplicateCoilIndex >= 0
-    if (shouldOverwriteCoil) {
+    if (shouldOverwriteCoil && !requiresQuickScanReview) {
       const confirmed = window.confirm(`钢卷号 ${next.coilNo} 已存在，确定覆盖吗？`)
       if (!confirmed) {
         setPending(null)
@@ -858,7 +866,7 @@ export default function App() {
           {recordsLoadError
             ? '重试加载扫描记录'
             : recordsLoaded
-              ? '点击开启摄像头'
+              ? '请开启摄像头'
               : '正在加载扫描记录...'}
         </button>
       ) : null}
@@ -1165,7 +1173,7 @@ export default function App() {
           <div className="setting-item">
             <div className="setting-description">
               <strong>快速扫描</strong>
-              <span>识别到有效条码后自动保存，不打开确认界面</span>
+              <span>有效条码自动保存；钢卷号重复或库位重合时需确认</span>
             </div>
             <button
               type="button"

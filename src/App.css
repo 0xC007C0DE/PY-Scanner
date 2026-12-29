@@ -45,6 +45,13 @@ body {
   font-family: var(--monospace-font);
 }
 
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
 .page {
   max-width: 520px;
   margin: 0 auto;
@@ -79,6 +86,7 @@ h2 {
 .camera-btn {
   margin-bottom: 12px;
   width: 100%;
+  background: red !important;
 }
 
 .video-wrap {
