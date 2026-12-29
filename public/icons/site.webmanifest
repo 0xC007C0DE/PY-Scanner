@@ -1,6 +1,6 @@
 {
   "name": "盘点扫描器",
-  "short_name": "scanner",
+  "short_name": "Scanner",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#ffffff",

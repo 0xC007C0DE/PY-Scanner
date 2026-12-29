@@ -6,7 +6,6 @@ const AUTO_TORCH_DISABLE_BRIGHTNESS = 230
 const AUTO_TORCH_MIN_SWITCH_INTERVAL_MS = 5000
 const SCAN_INTERVAL_MS = 250
 const MAX_CROP_ASPECT_RATIO = 3.2
-// 宽条码的最小裁剪高度按更严的宽高比补齐（相当于原 3.2 的两倍高度）
 const MIN_HEIGHT_ASPECT_RATIO = 1.5
 
 export type ScanHit = {
@@ -340,7 +339,7 @@ export function createScanner() {
       ? [[1, 2], [3, 0]]
       : [[0, 1], [2, 3]]
     const shortSideLength = Math.min(firstPairLength, secondPairLength)
-    const padding = Math.max(10, shortSideLength * 0.3)
+    const padding = Math.max(10, shortSideLength * 0.5)
     const signedArea = corners.reduce((area, corner, index) => {
       const next = corners[(index + 1) % corners.length]
       return area + corner.x * next.y - next.x * corner.y
